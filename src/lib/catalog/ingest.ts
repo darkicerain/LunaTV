@@ -72,7 +72,9 @@ export async function ingestDetailResult(result: SearchResult | any): Promise<vo
         sourceKey: c.sourceKey,
         vodId: c.vodId,
         links: result.episodes,
-        episodeTitles: Array.isArray(result.episodes_titles) ? result.episodes_titles : undefined
+        episodeTitles: Array.isArray(result.episodes_titles) ? result.episodes_titles : undefined,
+        // 存完整详情对象，后续 /api/detail 命中可跳过一次上游请求
+        detail: result
       });
     }
   } catch (err) {

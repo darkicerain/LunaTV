@@ -185,6 +185,7 @@ export class RedisCatalogCache implements ICatalogCacheBackend {
       vodId: entry.vodId,
       episodeTitles: entry.episodeTitles,
       links: entry.links.slice(0, 400),
+      detail: entry.detail,
       cachedAt: Date.now(),
       ttlSeconds: ttl,
       bytes: 0

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { ingestDetailResult } from '@/lib/catalog/ingest';
+import { getCachedDetail } from '@/lib/catalog/links';
 import { getAvailableApiSites, getCacheTime } from '@/lib/config';
 import { getDetailFromApi, searchFromApi } from '@/lib/downstream';
 import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
@@ -263,6 +264,36 @@ export async function GET(request: NextRequest) {
       });
 
       return NextResponse.json(errorResponse, { status: 400 });
+    }
+
+    // 目录直链缓存优先：命中则跳过上游详情请求（§6.5 换源加速）
+    const cachedResult = await getCachedDetail(sourceCode, id);
+    if (cachedResult) {
+      const cacheTime = await getCacheTime();
+      const responseSize = Buffer.byteLength(JSON.stringify(cachedResult), 'utf8');
+
+      recordRequest({
+        timestamp: startTime,
+        method: 'GET',
+        path: '/api/detail',
+        statusCode: 200,
+        duration: Date.now() - startTime,
+        memoryUsed: (process.memoryUsage().heapUsed - startMemory) / 1024 / 1024,
+        dbQueries: getDbQueryCount(),
+        requestSize: 0,
+        responseSize,
+        filter: `source:${sourceCode}|id:${id}|catalog-cache`,
+      });
+
+      return NextResponse.json(cachedResult, {
+        headers: {
+          'X-Catalog-Cache': 'HIT',
+          'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
+          'CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
+          'Vercel-CDN-Cache-Control': `public, s-maxage=${cacheTime}`,
+          'Netlify-Vary': 'query',
+        },
+      });
     }
 
     // 优先通过搜索匹配（如果有 title）

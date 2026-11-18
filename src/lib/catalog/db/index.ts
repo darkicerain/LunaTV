@@ -11,6 +11,7 @@ import type {
   CatalogMember,
   CatalogProfile,
   CatalogReviewItem,
+  CatalogSearchHit,
   CatalogSourceState,
   CatalogStats,
   IngestCandidate,
@@ -103,6 +104,9 @@ export interface IMCatalogStoreApi {
 
   mapRecordKey(oldKey: string, clusterId: string, resolved: boolean): Promise<void>;
   lookupRecordKey(oldKey: string): Promise<{ cluster_id: string; resolved: number } | null>;
+
+  /* ---------- 档案检索（只读） ---------- */
+  searchProfiles(query: string, limit?: number): CatalogSearchHit[];
 
   /* ---------- 统计 ---------- */
   stats(): Promise<CatalogStats>;

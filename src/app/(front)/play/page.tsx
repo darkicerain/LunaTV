@@ -2934,6 +2934,39 @@ function PlayPageClient() {
         setSourceSearchLoading(false);
       }
     };
+    // 目录补充：用去重目录找到同一作品在其它源上的成员，补齐换源列表（不替代现有搜索结果）
+    const mergeCatalogSources = async (
+      source: string,
+      id: string,
+      existing: SearchResult[]
+    ): Promise<SearchResult[]> => {
+      if (!source || !id || source === 'shortdrama' || source === 'emby' || source.startsWith('emby_')) {
+        return [];
+      }
+      const res = await fetch(
+        `/api/catalog/cluster/lookup?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      if (!data?.enabled || !data.found) return [];
+
+      const have = new Set(existing.map((s) => `${s.source}|${s.id}`));
+      const members: Array<{ sourceKey: string; vodId: string }> = (data.sources || [])
+        .filter((m: { state?: string }) => !m.state || m.state === 'active')
+        .filter((m: { sourceKey: string; vodId: string }) => !have.has(`${m.sourceKey}|${m.vodId}`))
+        .slice(0, 5);
+
+      const extra: SearchResult[] = [];
+      for (const m of members) {
+        try {
+          const detail = await fetchSourceDetail(m.sourceKey, m.vodId);
+          if (detail.length > 0 && detail[0]?.episodes?.length) extra.push(detail[0]);
+        } catch {
+          /* 源不可用，跳过 */
+        }
+      }
+      return extra;
+    };
     const fetchSourcesData = async (query: string): Promise<SearchResult[]> => {
       // 使用智能搜索变体获取全部源信息
       try {
@@ -3172,7 +3205,7 @@ function PlayPageClient() {
 
         // 异步获取其他源信息，不阻塞播放
         setBackgroundSourcesLoading(true);
-        fetchSourcesData(searchTitle || videoTitle).then((sources) => {
+        fetchSourcesData(searchTitle || videoTitle).then(async (sources) => {
           // 合并当前源和搜索到的其他源
           const allSources = [...sourcesInfo];
           sources.forEach((source) => {
@@ -3181,6 +3214,16 @@ function PlayPageClient() {
               allSources.push(source);
             }
           });
+          // 目录补充：用本地去重目录补齐其它源的同作品成员（低风险灰度，失败忽略）
+          try {
+            const extra = await mergeCatalogSources(currentSource, currentId, allSources);
+            if (extra.length > 0) {
+              console.log(`[catalog] 目录补充 ${extra.length} 个跨源成员`);
+              allSources.push(...extra);
+            }
+          } catch (err) {
+            console.warn('[catalog] 目录补充失败:', err);
+          }
           setAvailableSources(allSources);
           setBackgroundSourcesLoading(false);
         }).catch((err) => {

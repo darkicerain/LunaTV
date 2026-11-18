@@ -19,6 +19,7 @@ import type {
   CatalogMember,
   CatalogProfile,
   CatalogReviewItem,
+  CatalogSearchHit,
   CatalogSourceState,
   CatalogStats,
   IngestCandidate,
@@ -54,6 +55,23 @@ function newId(prefix: string): string {
 /** L2-L5 判定的最小置信阈值（CATALOG_DESIGN.md §4） */
 const AUTO_MERGE_SCORE = 0.88;
 const REVIEW_SCORE_FLOOR = 0.62;
+
+/** searchProfiles 内部行形状 */
+interface ProfileSearchRow {
+  cluster_id: string;
+  canonical_title: string;
+  norm_title: string;
+  season_token: string;
+  year: number;
+  kind: string;
+  type_name: string | null;
+  poster: string | null;
+  primary_ext_type: string | null;
+  primary_ext_id: string | null;
+  member_count: number;
+  hit_count: number;
+  state: string;
+}
 
 export class SqliteCatalogStore implements IMCatalogStoreApi {
   readonly dialect = 'sqlite';
@@ -828,6 +846,84 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
       )
       .run(key, value);
+  }
+
+  /* ---------------- 档案检索（只读） ---------------- */
+
+  searchProfiles(query: string, limit = 20): CatalogSearchHit[] {
+    const q = query.trim();
+    if (!q) return [];
+    const norm = normalizeTitle(q).normTitle;
+    const like = `%${q.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+    const cap = Math.max(1, Math.min(limit, 50));
+    const ids = new Set<string>();
+
+    const aliasRows = this.db
+      .prepare(
+        `SELECT cluster_id FROM catalog_aliases
+         WHERE alias_norm = ? OR alias_norm LIKE ?
+         LIMIT ?`
+      )
+      .all(norm, `${norm}%`, cap) as Array<{ cluster_id: string }>;
+    for (const r of aliasRows) ids.add(r.cluster_id);
+
+    const indexRows = this.db
+      .prepare(
+        `SELECT cluster_id FROM catalog_title_index
+         WHERE key_value = ? OR key_value LIKE ?
+         LIMIT ?`
+      )
+      .all(norm, `${norm}%`, cap) as Array<{ cluster_id: string }>;
+    for (const r of indexRows) ids.add(r.cluster_id);
+
+    const profileRows = this.db
+      .prepare(
+        `SELECT cluster_id FROM catalog_profiles
+         WHERE norm_title = ? OR norm_title LIKE ? OR canonical_title LIKE ?
+         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
+      )
+      .all(norm, `${norm}%`, like, cap) as Array<{ cluster_id: string }>;
+    for (const r of profileRows) ids.add(r.cluster_id);
+
+    if (ids.size === 0) return [];
+
+    const profileStmt = this.db.prepare(
+      `SELECT cluster_id, canonical_title, norm_title, season_token, year, kind,
+              type_name, poster, primary_ext_type, primary_ext_id,
+              member_count, hit_count, state
+       FROM catalog_profiles WHERE cluster_id = ? AND state = 'active'`
+    );
+    const memberStmt = this.db.prepare(
+      `SELECT source_key, vod_id, raw_title, remarks FROM catalog_members
+       WHERE cluster_id = ? AND state = 'active'
+       ORDER BY has_ext_id DESC, hit_count DESC LIMIT 50`
+    );
+
+    const hits: CatalogSearchHit[] = [];
+    for (const clusterId of ids) {
+      const p = profileStmt.get(clusterId) as ProfileSearchRow | undefined;
+      if (!p) continue;
+      const members = memberStmt.all(clusterId) as CatalogSearchHit['members'];
+      if (members.length === 0) continue;
+      hits.push({
+        clusterId: p.cluster_id,
+        title: p.canonical_title,
+        seasonToken: p.season_token,
+        year: p.year,
+        kind: p.kind,
+        typeName: p.type_name,
+        poster: p.poster,
+        primaryExtType: p.primary_ext_type,
+        primaryExtId: p.primary_ext_id,
+        memberCount: p.member_count,
+        hitCount: p.hit_count,
+        state: p.state,
+        members
+      });
+    }
+
+    hits.sort((a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount);
+    return hits.slice(0, cap);
   }
 
   /* ---------------- 用户记录 ---------------- */

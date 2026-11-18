@@ -65,7 +65,20 @@
 | 5.5 | 提交沿用 `--no-verify`（`HomeClient.tsx` 等文件存在 17 个**基线既有** eslint 错误，与本次改动无关） | 已在 P0 验证过基线；新文件保持 0 error 0 warning（除 no-console 需显式 disable 的文件） | — |
 | 5.6 | `node:sqlite` 在 Next dev(Turbopack) 下 `require('node:sqlite')` 会被编译成无效外部引用 → 改用 `createRequire('node:module')` 动态加载 | 实测：直接 require 报 `Unsupported external type Url`；主存储 sqlite.db.ts 目前仅在非 Turbopack 路径工作 | `db/sqlite.ts` 构造函数 |
 
-## 6. 待你确认的关键默认（优先级最高）
+## 6. 换源加速与直链读取（P3）
+
+| # | 决定 | 理由 | 修改方式 |
+|---|---|---|---|
+| 6.1 | 直链缓存条目（`cat:play:*`）内嵌**完整 /api/detail 返回体**（`detail` 字段），/api/detail 命中直读返回（响应头 `X-Catalog-Cache: HIT`），未命中走原逻辑 | 换源/回播放页时省掉一次上游详情请求；体积仍受 256KB 单值上限保护，超限整条不写入（宁缺不溢） | `cache/redis.ts`、`links.ts`、`api/detail/route.ts` |
+| 6.2 | 直链缓存优先只作用于**普通 API 源**；emby / shortdrama 不走该路径 | emby 详情与用户凭证绑定，不适合共享缓存 | `api/detail/route.ts` 分支位置在 emby 之后 |
+| 6.3 | `GET /api/catalog/cluster/lookup?source=&id=` 用 `clusterId=lookup` 哨兵路径复用同一 route，避免 Next 动态段不能为空的限制 | Next.js 路由参数必填 | `api/catalog/cluster/[clusterId]/route.ts` |
+| 6.4 | `POST /api/catalog/cluster/:id/links` 预热默认只补缺失（`onlyMissing` 可关），并发默认 3（上限 5），只对当前用户可用 API 源回源 | 与 P4 全量同步同样的限流风格；防止预热打爆下游 | `api/catalog/cluster/[clusterId]/links/route.ts` |
+| 6.5 | `GET /api/catalog/search` 默认 `mode=mixed`：目录结果在前、live 回源按 `(source,id)` 去重补齐；目录结果带 `cluster_id`/`catalog_member_count` 扩展字段 | 前端可直接与现有 `/api/search` 结果合并使用；响应截断 `limit*3` | `api/catalog/search/route.ts` |
+| 6.6 | 播放页只做**低风险补充**：换源后台加载完成后调 `cluster/lookup` 补齐其它源成员（≤5 个，逐个取详情，失败跳过），**不替代**现有全源搜索结果 | 现有前端匹配策略成熟，目录结果只补漏不误伤 | `play/page.tsx` mergeCatalogSources |
+| 6.7 | 前端补充跳过 emby / shortdrama 成员（这两类 id 语义不同，不能用 vod_id 直接回源） | 避免错误请求 | `play/page.tsx` mergeCatalogSources 头部过滤 |
+| 6.8 | `searchProfiles` 同步实现（better-sqlite3 风格 prepare/get/all），排序用 `hit_count DESC, member_count DESC`，检索路径=别名表+标题索引+norm/canonical LIKE | 结果确定性优先；不引入 FTS5（node:sqlite 对 FTS 虚拟表支持未验证） | `db/sqlite.ts` searchProfiles |
+
+## 7. 待你确认的关键默认（优先级最高）
 
 1. **默认开启**：只要 KV 是 redis/kvrocks，目录功能默认开启（1.1/1.2）。如希望默认关闭、显式 `CATALOG_ENABLED=true` 才开，改 `envFlag('CATALOG_ENABLED', true)` 的默认值即可。
 2. **噪声词表与打分权重**（2.3/2.5）：这批词和权重是按常见资源站模式拍的，上线后可用审核队列的误判样本迭代。

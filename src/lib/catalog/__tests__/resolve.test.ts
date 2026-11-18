@@ -254,4 +254,27 @@ describe('catalog store: ingest / resolve', () => {
     expect(st.profiles).toBeGreaterThanOrEqual(1);
     expect(st.members).toBeGreaterThanOrEqual(1);
   });
+
+  it('searchProfiles：按归一化标题检索跨源成员（P3 目录检索）', async () => {
+    const a = await store.ingest(candidate({ title: '灵笼 第二季', year: '2024' }));
+    await store.ingest(
+      candidate({ sourceKey: 'srcB', vodId: '555', title: '灵笼 第2季', year: '2024' })
+    );
+
+    const hits = store.searchProfiles('灵笼 第二季', 10);
+    expect(hits.length).toBeGreaterThanOrEqual(1);
+    const hit = hits.find((h) => h.clusterId === a.clusterId);
+    expect(hit).toBeTruthy();
+    expect(hit!.members.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(hit!.members.map((m) => m.source_key))).toEqual(
+      new Set(['srcA', 'srcB'])
+    );
+
+    // 别名/部分标题命中也应检索到
+    expect(store.searchProfiles('灵笼', 10).some((h) => h.clusterId === a.clusterId)).toBe(true);
+    // 无关词无结果
+    expect(store.searchProfiles('不存在的片子xyz', 10)).toHaveLength(0);
+    // 空查询无结果
+    expect(store.searchProfiles('   ', 10)).toHaveLength(0);
+  });
 });

@@ -172,10 +172,34 @@ export interface CachedPlayLinks {
   vodId: string;
   episodeTitles?: string[];
   links: string[];
+  /** 完整详情对象（/api/detail 返回体），用于直读跳过上游详情请求 */
+  detail?: unknown;
   cachedAt: number;
   ttlSeconds: number;
   /** 序列化字节数，用于 256KB 上限保护 */
   bytes: number;
+}
+
+/** 目录内检索命中（/api/catalog/search 用） */
+export interface CatalogSearchHit {
+  clusterId: string;
+  title: string;
+  seasonToken: string;
+  year: number;
+  kind: string;
+  typeName?: string | null;
+  poster?: string | null;
+  primaryExtType?: string | null;
+  primaryExtId?: string | null;
+  memberCount: number;
+  hitCount: number;
+  state: string;
+  members: Array<{
+    source_key: string;
+    vod_id: string;
+    raw_title: string;
+    remarks?: string | null;
+  }>;
 }
 
 /** 目录统计（管理页/健康检查用） */
