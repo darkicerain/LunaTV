@@ -4,6 +4,7 @@
  */
 
 import { type ICatalogCacheBackend,RedisCatalogCache } from './redis';
+import { UpstashCatalogCache } from './upstash';
 import { getCatalogConfig } from '../config';
 import type { CachedPlayLinks } from '../types';
 
@@ -28,7 +29,8 @@ export function getCatalogCache(): ICatalogCache | null {
     return instance;
   }
   if (cfg.cacheType === 'upstash') {
-    instance = null; // Upstash REST 驱动在 P4 前不启用（见 IMPLEMENTATION_DECISIONS.md）
+    // Upstash REST 驱动（无磁盘部署，决策 1.1）
+    instance = new UpstashCatalogCache(cfg);
     return instance;
   }
   instance = new RedisCatalogCache(cfg);

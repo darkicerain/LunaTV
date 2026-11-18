@@ -55,6 +55,26 @@ describe('catalog store: ingest / resolve', () => {
     expect(members).toHaveLength(2);
   });
 
+  it('L0：豆瓣 ID 相同直接合并，不受品类/季/年份差异阻断（用户决策：有豆瓣id的直接合并）', async () => {
+    const a = await store.ingest(
+      candidate({ title: '同一片作品', typeName: '电影', year: '2020', doubanId: 31000002 })
+    );
+    // 品类冲突 + 季标记不同 + 年份差 >3：L2-L4 都会被拦，但 L0 必须命中
+    const b = await store.ingest(
+      candidate({
+        sourceKey: 'srcB',
+        vodId: '330',
+        title: '同一片作品 第二季',
+        typeName: '国产动漫',
+        year: '2024',
+        doubanId: 31000002
+      })
+    );
+    expect(b.created).toBe(false);
+    expect(b.clusterId).toBe(a.clusterId);
+    expect(b.decision.level).toBe('L0_EXT_DOUBAN');
+  });
+
   it('L2：归一化标题 + 季 + 年份全等 → 同 cluster（跨源去重）', async () => {
     const a = await store.ingest(candidate({ title: '链侯王 第一季 2024' }));
     const b = await store.ingest(
@@ -217,69 +237,6 @@ describe('catalog store: ingest / resolve', () => {
 
     await store.deleteUserRecord('alice', a.clusterId, 'playrecord');
     expect(await store.listUserRecords('alice', 'playrecord', 10)).toHaveLength(0);
-  });
-
-  it('ingestRecordBypass：开关开启时双写 user_media_records，关闭时不写（P6）', async () => {
-    const db = await import('@/lib/catalog/db');
-    const { getCatalogConfig, resetCatalogConfigCache } = await import('@/lib/catalog/config');
-    const { ingestRecordBypass } = await import('@/lib/catalog/ingest');
-
-    db.setCatalogStoreForTest(store);
-    process.env.CATALOG_USER_RECORDS_LOCAL_ID = '1';
-    resetCatalogConfigCache();
-    try {
-      expect(getCatalogConfig().userRecordsLocalId).toBe(true);
-      const clusterId = await ingestRecordBypass({
-        sourceKey: 'srcA',
-        vodId: '1001',
-        title: '双写测试片',
-        year: '2022',
-        username: 'bob',
-        kind: 'playrecord',
-        record: { episode_index: 3, play_time: 420, total_time: 1400, total_episodes: 12 }
-      });
-      expect(clusterId).toMatch(/^pl_/);
-
-      const list = await store.listUserRecords('bob', 'playrecord', 10);
-      expect(list).toHaveLength(1);
-      expect(list[0].cluster_id).toBe(clusterId);
-      expect(list[0].active_source_key).toBe('srcA');
-      expect(list[0].episode_index).toBe(3);
-
-      // 更新播放进度：同 cluster 更新而非新增
-      await ingestRecordBypass({
-        sourceKey: 'srcB',
-        vodId: '404',
-        title: '双写测试片',
-        year: '2022',
-        username: 'bob',
-        kind: 'playrecord',
-        record: { episode_index: 6, play_time: 900, total_time: 1400, total_episodes: 12 }
-      });
-      const after = await store.listUserRecords('bob', 'playrecord', 10);
-      expect(after).toHaveLength(1);
-      expect(after[0].episode_index).toBe(6);
-    } finally {
-      delete process.env.CATALOG_USER_RECORDS_LOCAL_ID;
-      resetCatalogConfigCache();
-      db.setCatalogStoreForTest(null);
-      db.resetCatalogStoreForTest();
-    }
-
-    // 开关关闭：不写新表
-    db.setCatalogStoreForTest(store);
-    const { ingestRecordBypass: ingestOff } = await import('@/lib/catalog/ingest');
-    await ingestOff({
-      sourceKey: 'srcA',
-      vodId: '7007',
-      title: '双写关闭测试片',
-      year: '2022',
-      username: 'bob',
-      kind: 'favorite'
-    });
-    expect(await store.listUserRecords('bob', 'favorite', 10)).toHaveLength(0);
-    db.setCatalogStoreForTest(null);
-    db.resetCatalogStoreForTest();
   });
 
   it('record map：旧 key → cluster 映射与解析标记', async () => {

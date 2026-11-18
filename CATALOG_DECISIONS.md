@@ -6,6 +6,35 @@
 >
 > 状态：P0–P2 已实现（P0 后台布局 / P1 目录基础设施 / P2 旁路沉淀与记录回填）。P3–P6 实现过程中如遇新的裁量点会继续追加。
 
+## 0. 2026-11 用户确认后的修订（以此为准）
+
+用户已对以下裁量做出决定，代码已按此实现：
+
+| # | 决定 | 实现 |
+|---|---|---|
+| R1（原 1.1/1.2） | 元数据/缓存两套配置彻底独立：`CATALOG_DB_TYPE`(sqlite/postgres/mysql，默认 sqlite) + `CATALOG_DB_URL`；`CATALOG_CACHE_TYPE`(redis/kvrocks/upstash，**必须显式配置**) + `CATALOG_CACHE_URL`。**不再继承** `NEXT_PUBLIC_STORAGE_TYPE`/`KVROCKS_URL`/`REDIS_URL`/`UPSTASH_REDIS_REST_*`，`CATALOG_ENABLED` 取消。所有元数据同一库，不分库 | `config.ts`（新 `getCatalogConfig`）、`.env` 已显式写 kvrocks 连接 |
+| R1a | 无磁盘（Vercel 等）部署**必须**使用云数据库 mysql/postgres | `normalizeDbType`；⚠️ **PG/MySQL 驱动尚未实现**（见第 9 节待确认） |
+| R2（原 1.6） | 直链缓存不做大小/集数限制（去掉 256KB 与 400 集截断）；通用 KV 写入仍保留 256KB 保护 | `cache/redis.ts` `setPlayLinks`、`cache/upstash.ts` |
+| R3（原 9.1） | 目录是项目组成部分，不存在"不开启"：元数据可用即启用；缓存不可用只降级直链缓存（管理页显示"直链缓存不可用"），目录 API 不再因缺缓存返回 503 | `config.ts` `enabled = 元数据可用`、`api-auth.ts`、`stats` 响应 `linksCache.available` |
+| R4（原 9.3） | 用户记录**只做关联**（`catalog_record_map`），不双写 `user_media_records`。P6 的双写代码与 `/api/catalog/records` 已回退（commit 6eacf259 revert）。`CATALOG_USER_RECORDS_LOCAL_ID` 保留但当前无消费方 | `git revert` 已执行 |
+| R5 | 有豆瓣 ID 且相同 → 直接合并，不受品类/季标记/年份差异阻断（现有 L0 本就先于所有保护，已加测试锁定） | `resolve.test.ts` 新用例 |
+
+## 0A. 不分季的数据源如何区分（分析，对应 R5 相关）
+
+现网确实存在"不给剧集分季"的源：一部剧的 S1/S2/S3 在源站上就是**同名同 ID 的连续更新条目**（标题只有 `庆余年`，`vod_remarks` 写"更新至41集"），也有源把续季直接换标题（`庆余年 第二季`）。当前实现的处理与结论：
+
+1. **靠 season_token 的"单边空值"吸收，不强行分裂**：`seasonConflict` 只在**两边都有季标记且不同**时阻断（`db/sqlite.ts:589`）。不分季源的空标记不构成冲突，因此：
+   - 分季源 S1 ↔ 不分季源同名 → 走 L2/L3 正常合并，S1 的档案随后被同步引擎持续更新（这正是"不分季源其实只维护当期"的常见情形）；
+   - 只有当两个源**都明确标了不同季**才禁止合并。
+2. **真正的风险与代价**：不分季源若在同一 cluster 里跨越季边界（如该源把 S1+S2 混在一个 vod 里），会导致直链集号与分季源的集号对不齐。当前由两道保护降低概率：
+   - `episodeConflict`：两侧集数比 >2 倍时禁止自动合并（`db/sqlite.ts:593`）——跨季混合条目通常集数明显更多，会被挡住转入人工审核队列；
+   - 人工审核队列 + 档案检索成员移动（P5 页面）负责兜底纠正。
+3. **有豆瓣 ID 时直接合并**（用户决策 R5）：豆瓣 ID 是跨季最可靠的锚点，L0 优先于所有品类/季/年份保护，已加测试锁定。
+4. **可选的后续强化（暂未实现，需要时再做）**：
+   - 给"不分季源"打源级标记 `source_seasonless`（按 `vod_remarks`/ID 不变 + 长期集数增长自动探测），对这类档案在 UI 上显示"季信息不可靠"，并禁用按集号跨源续播；
+   - 换源时按 `episode_titles` 匹配（标题对标题）而不是按 index 对齐，避免季边界错位；
+   - 对同名多季且无豆瓣 ID 的候选，提高审核权重而不是自动合并。
+
 ## 1. 配置与默认值
 
 | # | 决定 | 理由 | 修改方式 |
@@ -105,21 +134,23 @@
 | 8.5 | 同步控制页 5s 轮询进度（KV progress），支持勾选源启动；运行中禁用启动 | 长跑场景需要可视化；SETNX 锁保证并发安全 | `admin/catalog/page.tsx` SyncTab |
 | 8.6 | 页面无自动化测试（客户端管理页，冒烟以页面渲染 200 + API 全链路为准） | 项目无前端组件测试基座 | — |
 
+## 8A. 后台配置拆分（二级菜单/分区页）
+
+用户要求：把原后台一个大页里的配置拆分成独立页面、分类组织到左侧二级菜单。实现方式（尽量少改 8000+ 行的 page.tsx）：
+
+1. **注册表**：`src/lib/admin-sections.ts` 定义 5 个分类（站点与界面/播放源/用户与登录/功能扩展/系统运维）与每个配置块的 `key` + `tabTitle`（必须与 page.tsx 里 CollapsibleTab 的 title 一致）。菜单与分区页共用。
+2. **分区页**：`/admin/settings/[section]` 复用 page.tsx 导出的 `AdminSectionPage`；page.tsx 内加 `AdminSectionContext`，CollapsibleTab 按 title→key 反查过滤，**25 个配置块 JSX 一行未动**。
+3. **/admin 变成总览页**：只显示分类卡片（点击进入该分类第一个配置）+ 重置配置入口；不再内联渲染全部配置块。
+4. **详情弹窗/页面**："需要详情的弹窗或页面"按此满足：每个配置块是独立页面，块内原有的弹窗（编辑源、邀请码管理等）不变。
+5. owner-only 配置（配置文件/缓存管理/数据迁移/性能监控/邀请码/Telegram/OIDC/信任网络/弹幕API）在菜单按角色隐藏；直接访问 URL 仍会渲染（数据接口本身有鉴权）。
+
 ## 9. 待你确认的关键默认（优先级最高）
 
 1. **默认开启**：只要 KV 是 redis/kvrocks，目录功能默认开启（1.1/1.2）。如希望默认关闭、显式 `CATALOG_ENABLED=true` 才开，改 `envFlag('CATALOG_ENABLED', true)` 的默认值即可。
 2. **噪声词表与打分权重**（2.3/2.5）：这批词和权重是按常见资源站模式拍的，上线后可用审核队列的误判样本迭代。
 3. **收藏/播放记录只做"关联预热"不写新表**（4.1）：P6 灰度开关打开后才双写 `user_media_records`。
 
-## 10. 用户记录本地 ID 化（P6）
-
-1. **双写接入点**：`ingestRecordBypass` 增加可选 `username/kind/record` 参数；仅当 `CATALOG_USER_RECORDS_LOCAL_ID=true` 且传入 username+kind 时，在 ingest 解析出 cluster 后写 `user_media_records`（upsert，键 = username+cluster+kind）。三个旧接口（favorites/playrecords/reminders POST）调用处全部传入这些参数——开关关闭时行为与之前完全一致（只关联预热）。
-2. **删除侧**：新增 `deleteUserRecordBypass()`，旧接口 DELETE（单条与清空）成功后 fire-and-forget 删除新表行；按旧 key 经 `clusterIdForStorageKey` 反查 cluster，未关联记录天然跳过。
-3. **灰度读 API 形态**：`GET /api/catalog/records?kind=playrecord|favorite|reminder&limit`（用户鉴权即可，不要求管理员）。响应 `records` 是 map，key 沿用旧语义 `<source>+<vodId>`（无活动源时 `cluster+<id>`），值包含旧字段（`source_name`、`index`）并附 `cluster_id` 等本地字段。**旧 GET /api/playrecords 等读路径完全不动**，前端暂不切换——切换属 P6 之后的收益项（继续观看按 cluster 聚合），等灰度数据稳定后再做。
-4. **开关默认关**：`CATALOG_USER_RECORDS_LOCAL_ID` 默认 false；开启需要重启服务（配置有进程内缓存）。dev 验证时用 `$env:CATALOG_USER_RECORDS_LOCAL_ID='1'; pnpm dev`。
-5. **不做迁移回填**：历史旧表记录没有自动迁移进新表（migrate-records API 只产出报告不迁移）。灰度期新表只有开关开启后的增量；如果决定全面切换，需要一次性回填脚本（按 `record_key_map` 反查 cluster 写新表），暂未实现。
-
-## 11. 开发环境数据说明
+## 10. 开发环境数据说明
 
 - dev 库（`data/catalog.db`）在 P4 冒烟中真实同步了**量子源前 31 页（约 620 条）**，游标停在 31/8216，`last_status=paused`。要清空可手动执行：
   `DELETE FROM catalog_source_state; DELETE FROM catalog_members WHERE source_key='lz'; VACUUM;`

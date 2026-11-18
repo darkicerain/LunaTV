@@ -154,7 +154,7 @@ let instance: IMCatalogStoreApi | null | undefined;
 export function getCatalogStore(): IMCatalogStoreApi | null {
   if (instance !== undefined) return instance;
   const cfg = getCatalogConfig();
-  if (!cfg.enabled || cfg.dbType === 'none') {
+  if (!cfg.enabled) {
     instance = null;
     return instance;
   }
@@ -162,7 +162,7 @@ export function getCatalogStore(): IMCatalogStoreApi | null {
     instance = new SqliteCatalogStore(cfg.dbPath);
     return instance;
   }
-  // postgres / mysql 驱动在 P4 之前不启用（见 IMPLEMENTATION_DECISIONS.md）
+  // postgres / mysql 驱动尚未实现（决策 1.1 要求无磁盘环境必须配云数据库；驱动落地见 CATALOG_DECISIONS 1.1）
   console.warn(
     `[catalog] CATALOG_DB_TYPE=${cfg.dbType} 尚无驱动实现，目录功能临时关闭`
   );

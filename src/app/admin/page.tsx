@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, no-console, @typescript-eslint/no-non-null-assertion,react-hooks/exhaustive-deps,@typescript-eslint/no-empty-function */
+/* eslint-disable no-console,react-hooks/exhaustive-deps */
 
 'use client';
 
@@ -47,34 +47,36 @@ import {
   X,
 } from 'lucide-react';
 import { GripVertical, KeyRound, MessageSquare } from 'lucide-react';
+import Link from 'next/link';
 import { pinyin } from 'pinyin-pro';
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { createContext, Suspense, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { AdminConfig, AdminConfigResult, DEFAULT_CRON_CONFIG } from '@/lib/admin.types';
+import { ADMIN_SECTION_GROUPS, findAdminSection } from '@/lib/admin-sections';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 
+import PerformanceMonitor from '@/components/admin/PerformanceMonitor';
 import AIRecommendConfig from '@/components/AIRecommendConfig';
-import CacheManager from '@/components/CacheManager';
-import DataMigration from '@/components/DataMigration';
-import ImportExportModal from '@/components/ImportExportModal';
-import SourceTestModule from '@/components/SourceTestModule';
-import { TelegramAuthConfig } from '@/components/TelegramAuthConfig';
-import { OIDCAuthConfig } from '@/components/OIDCAuthConfig';
-import TVBoxSecurityConfig from '@/components/TVBoxSecurityConfig';
-import TrustedNetworkConfig from '@/components/TrustedNetworkConfig';
-import DanmuApiConfig from '@/components/DanmuApiConfig';
-import { TVBoxTokenCell, TVBoxTokenModal } from '@/components/TVBoxTokenManager';
-import YouTubeConfig from '@/components/YouTubeConfig';
 import BilibiliConfig from '@/components/BilibiliConfig';
+import CacheManager from '@/components/CacheManager';
+import CustomAdFilterConfig from '@/components/CustomAdFilterConfig';
+import DanmuApiConfig from '@/components/DanmuApiConfig';
+import DataMigration from '@/components/DataMigration';
+import EmbyConfig from '@/components/EmbyConfig';
+import HomePageConfig from '@/components/HomePageConfig';
+import ImportExportModal from '@/components/ImportExportModal';
+import InviteCodeManager from '@/components/InviteCodeManager';
 // import ShortDramaConfig from '@/components/ShortDramaConfig'; // 暂时隐藏短剧API配置
 import DownloadConfig from '@/components/OfflineDownloadConfig';
-import EmbyConfig from '@/components/EmbyConfig';
-import CustomAdFilterConfig from '@/components/CustomAdFilterConfig';
+import { OIDCAuthConfig } from '@/components/OIDCAuthConfig';
+import SourceTestModule from '@/components/SourceTestModule';
+import { TelegramAuthConfig } from '@/components/TelegramAuthConfig';
+import TrustedNetworkConfig from '@/components/TrustedNetworkConfig';
+import TVBoxSecurityConfig from '@/components/TVBoxSecurityConfig';
+import { TVBoxTokenCell, TVBoxTokenModal } from '@/components/TVBoxTokenManager';
 import WatchRoomConfig from '@/components/WatchRoomConfig';
-import HomePageConfig from '@/components/HomePageConfig';
-import PerformanceMonitor from '@/components/admin/PerformanceMonitor';
-import InviteCodeManager from '@/components/InviteCodeManager';
+import YouTubeConfig from '@/components/YouTubeConfig';
 
 // 统一按钮样式系统
 const buttonStyles = {
@@ -456,6 +458,13 @@ interface CollapsibleTabProps {
   children: React.ReactNode;
 }
 
+const AdminSectionContext = createContext<{ section?: string }>({});
+
+/** 由 Tab 标题反查分区 key（注册表维护 标题→key，避免逐个调用点加 prop） */
+const TAB_TITLE_TO_SECTION = new Map<string, string>(
+  ADMIN_SECTION_GROUPS.flatMap((g) => g.items.map((s) => [s.tabTitle, s.key] as const))
+);
+
 const CollapsibleTab = ({
   title,
   icon,
@@ -463,10 +472,16 @@ const CollapsibleTab = ({
   onToggle,
   children,
 }: CollapsibleTabProps) => {
+  const { section } = useContext(AdminSectionContext);
+  // /admin 总览只显示分类卡片；各配置块只在自己的分区页渲染
+  if (!section) return null;
+  if (TAB_TITLE_TO_SECTION.get(title) !== section) return null;
+  const expanded = section ? true : isExpanded;
+  const toggle = section ? () => {} : onToggle;
   return (
     <div className='rounded-xl shadow-sm mb-4 overflow-hidden bg-white/80 backdrop-blur-md dark:bg-gray-800/50 dark:ring-1 dark:ring-gray-700'>
       <button
-        onClick={onToggle}
+        onClick={toggle}
         className='w-full px-6 py-4 flex items-center justify-between bg-gray-50/70 dark:bg-gray-800/60 hover:bg-gray-100/80 dark:hover:bg-gray-700/60 transition-colors'
       >
         <div className='flex items-center gap-3'>
@@ -476,11 +491,11 @@ const CollapsibleTab = ({
           </h3>
         </div>
         <div className='text-gray-500 dark:text-gray-400'>
-          {isExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+          {expanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
         </div>
       </button>
 
-      {isExpanded && <div className='px-6 py-4'>{children}</div>}
+      {expanded && <div className='px-6 py-4'>{children}</div>}
     </div>
   );
 };
@@ -7952,8 +7967,10 @@ const NetDiskConfig = ({
   );
 };
 
-function AdminPageClient() {
+export function AdminPageClient({ section }: { section?: string }) {
   const { alertModal, showAlert, hideAlert } = useAlertModal();
+  // 分区页（/admin/settings/<section>）只渲染对应配置块；/admin 显示分类卡片
+  const sectionMeta = section ? findAdminSection(section) : undefined;
   const { isLoading, withLoading } = useLoadingState();
   const [config, setConfig] = useState<AdminConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -8082,13 +8099,13 @@ function AdminPageClient() {
   }
 
   return (
-    <>
+    <AdminSectionContext.Provider value={{ section }}>
       <div>
         <div className='max-w-[1400px] mx-auto pb-10'>
           {/* 标题 + 重置配置按钮 */}
           <div className='flex items-center gap-2 mb-8'>
             <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100'>
-              管理员设置
+              {sectionMeta ? `${sectionMeta.label}` : '管理员设置'}
             </h1>
             {config && role === 'owner' && (
               <button
@@ -8099,6 +8116,32 @@ function AdminPageClient() {
               </button>
             )}
           </div>
+
+          {/* 分类导航卡片：分区页入口（仅总览页显示） */}
+          {!section && (
+            <div className='grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-8'>
+              {ADMIN_SECTION_GROUPS.map((g) => {
+                const items = g.items.filter((s) => !s.ownerOnly || role === 'owner');
+                if (items.length === 0) return null;
+                const GroupIcon = g.icon;
+                return (
+                  <Link
+                    key={g.key}
+                    href={`/admin/settings/${items[0].key}`}
+                    className='block rounded-xl p-4 bg-white/80 backdrop-blur-md ring-1 ring-gray-200 hover:ring-blue-400 dark:bg-gray-800/50 dark:ring-gray-700 dark:hover:ring-blue-500 transition-colors'
+                  >
+                    <GroupIcon size={22} className='text-blue-600 dark:text-blue-400 mb-2' />
+                    <div className='text-sm font-semibold text-gray-900 dark:text-gray-100'>
+                      {g.label}
+                    </div>
+                    <div className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+                      {items.map((s) => s.label).join('、')}
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
 
           {/* 所有配置标签容器 */}
           <div className='space-y-6'>
@@ -8647,7 +8690,7 @@ function AdminPageClient() {
         </div>,
         document.body
       )}
-    </>
+    </AdminSectionContext.Provider>
   );
 }
 
@@ -8655,6 +8698,15 @@ export default function AdminPage() {
   return (
     <Suspense>
       <AdminPageClient />
+    </Suspense>
+  );
+}
+
+/** 分区页入口：/admin/settings/<section> 只渲染对应配置块 */
+export function AdminSectionPage({ section }: { section: string }) {
+  return (
+    <Suspense>
+      <AdminPageClient section={section} />
     </Suspense>
   );
 }

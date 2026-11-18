@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 const path = process.argv[2] || 'data/catalog.db';
 const db = new DatabaseSync(path);
 db.exec('PRAGMA foreign_keys = ON');
-const titles = ['冒烟测试作品', 'P3测试影片', 'P4审核作品', 'P6双写冒烟片'];
+const titles = ['冒烟测试作品', 'P3测试影片', 'P4审核作品'];
 for (const t of titles) {
   const rows = db
     .prepare('SELECT cluster_id FROM catalog_profiles WHERE canonical_title LIKE ?')

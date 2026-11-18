@@ -131,16 +131,28 @@ function OverviewTab({ onError }: { onError: (e: unknown) => void }) {
         ))}
       </div>
 
-      <h2 className="text-sm font-semibold mb-2 flex items-center gap-2">
+      <h2 className="text-sm font-semibold mb-2">存储配置</h2>
+      <div className="text-sm p-3 rounded-lg border border-gray-200 dark:border-gray-800 space-y-1">
+        <div>元数据库：{stats.storage?.dbType ?? '—'}{stats.storage?.dbPath ? `（${stats.storage.dbPath}）` : ''}</div>
+        <div>缓存：{stats.storage?.cacheType ?? '未配置'}</div>
+      </div>
+
+      <h2 className="text-sm font-semibold mt-4 mb-2 flex items-center gap-2">
         直链缓存观测
         <button onClick={load} className="p-1 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
       </h2>
       <div className="text-sm p-3 rounded-lg border border-gray-200 dark:border-gray-800 space-y-1">
-        <div>缓存后端可达：{lc.cacheReachable ? '是' : '否'}</div>
-        <div>键数：{lc.keys ?? 0}{lc.truncated ? '（截断计数）' : ''}</div>
-        <div>估算占用：{(((lc.estimatedBytes ?? 0) / 1024 / 1024)).toFixed(2)} MB（单值上限 {((lc.maxValueBytes ?? 0) / 1024).toFixed(0)} KB，TTL {((lc.ttlSeconds ?? 0) / 86400).toFixed(1)} 天）</div>
+        {lc.available === false ? (
+          <div className="text-amber-600">直链缓存不可用（{lc.reason === 'not_configured' ? '未配置 CATALOG_CACHE_TYPE/CATALOG_CACHE_URL' : '连接失败'}），直链读取将回源</div>
+        ) : (
+          <>
+            <div>缓存后端可达：{lc.cacheReachable ? '是' : '否'}</div>
+            <div>键数：{lc.keys ?? 0}{lc.truncated ? '（截断计数）' : ''}</div>
+            <div>估算占用：{(((lc.estimatedBytes ?? 0) / 1024 / 1024)).toFixed(2)} MB（无单值上限，TTL {((lc.ttlSeconds ?? 0) / 86400).toFixed(1)} 天）</div>
+          </>
+        )}
       </div>
     </div>
   );

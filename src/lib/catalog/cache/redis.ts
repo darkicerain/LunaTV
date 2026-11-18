@@ -29,6 +29,9 @@ export interface ICatalogCacheBackend {
   setPlayLinks(entry: Omit<CachedPlayLinks, 'cachedAt' | 'bytes'>): Promise<boolean>;
 }
 
+/** 通用 KV 写入保护上限（决策 1.6 只豁免直链缓存 setPlayLinks） */
+export const MAX_VALUE_BYTES = 256 * 1024;
+
 function createCatalogClient(url: string, globalSymbol: symbol): RedisClientType {
   let client: RedisClientType | undefined = (global as any)[globalSymbol];
   if (client) {
@@ -60,13 +63,11 @@ export class RedisCatalogCache implements ICatalogCacheBackend {
 
   private client: RedisClientType;
   private ttl: number;
-  private maxBytes: number;
 
   constructor(cfg: CatalogConfig) {
     this.backend = cfg.cacheType; // 'redis' | 'kvrocks'
     this.ttl = cfg.ttlSeconds;
-    this.maxBytes = cfg.maxValueBytes;
-    // 与主存储同实例时复用同一连接（§3.5 允许）
+    // 与主存储同 URL 时复用同一连接（允许复用；决策 1.2 拆分的是配置而非物理实例）
     const sameAsMain =
       cfg.cacheUrl === (process.env.KVROCKS_URL || '') ||
       cfg.cacheUrl === (process.env.REDIS_URL || '');
@@ -105,7 +106,7 @@ export class RedisCatalogCache implements ICatalogCacheBackend {
 
   async set(key: string, value: unknown, ttlSeconds?: number): Promise<boolean> {
     const payload = JSON.stringify(value);
-    if (Buffer.byteLength(payload, 'utf8') > this.maxBytes) return false;
+    if (Buffer.byteLength(payload, 'utf8') > MAX_VALUE_BYTES) return false;
     const ttl = ttlSeconds ?? this.ttl;
     return this.withRetry(async () => {
       await this.client.set(key, payload, { EX: ttl });
@@ -179,12 +180,13 @@ export class RedisCatalogCache implements ICatalogCacheBackend {
     entry: Omit<CachedPlayLinks, 'cachedAt' | 'bytes'>
   ): Promise<boolean> {
     const ttl = entry.ttlSeconds > 0 ? entry.ttlSeconds : this.ttl;
+    // 决策 1.6：直链缓存不做大小/集数限制
     const payload: CachedPlayLinks = {
       clusterId: entry.clusterId,
       sourceKey: entry.sourceKey,
       vodId: entry.vodId,
       episodeTitles: entry.episodeTitles,
-      links: entry.links.slice(0, 400),
+      links: entry.links,
       detail: entry.detail,
       cachedAt: Date.now(),
       ttlSeconds: ttl,
@@ -193,7 +195,6 @@ export class RedisCatalogCache implements ICatalogCacheBackend {
     const key = `cat:play:${payload.clusterId}:${payload.sourceKey}:${payload.vodId}`;
     payload.bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
     const body = JSON.stringify(payload);
-    if (Buffer.byteLength(body, 'utf8') > this.maxBytes) return false;
     return this.withRetry(async () => {
       await this.client.set(key, body, { EX: ttl });
       return true;

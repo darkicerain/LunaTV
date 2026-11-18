@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
-import { deleteUserRecordBypass, ingestRecordBypass } from '@/lib/catalog/ingest';
+import { ingestRecordBypass } from '@/lib/catalog/ingest';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
@@ -358,21 +358,14 @@ export async function POST(request: NextRequest) {
 
     await db.saveFavorite(authInfo.username, source, id, finalFavorite);
 
-    // 目录关联预热（fire-and-forget，不影响收藏主流程）；开关开启时同步双写 user_media_records
+    // 目录关联预热（fire-and-forget，不影响收藏主流程）
     void ingestRecordBypass({
       sourceKey: source,
       vodId: id,
       title: finalFavorite.title,
       year: finalFavorite.year,
       cover: finalFavorite.cover,
-      remarks: finalFavorite.remarks,
-      username: authInfo.username,
-      kind: 'favorite',
-      record: {
-        save_time: finalFavorite.save_time,
-        origin: finalFavorite.origin,
-        search_title: finalFavorite.search_title,
-      },
+      remarks: finalFavorite.remarks
     });
 
     const successResponse = { success: true };
@@ -515,7 +508,6 @@ export async function DELETE(request: NextRequest) {
         return NextResponse.json(errorResponse, { status: 400 });
       }
       await db.deleteFavorite(username, source, id);
-      void deleteUserRecordBypass(username, source, id, 'favorite');
     } else {
       // 清空全部
       const all = await db.getAllFavorites(username);
@@ -529,12 +521,6 @@ export async function DELETE(request: NextRequest) {
         Object.keys(all).map(async (k) => {
           const [s, i] = k.split('+');
           if (s && i) await db.deleteFavorite(username, s, i);
-        })
-      );
-      await Promise.all(
-        Object.keys(all).map(async (k) => {
-          const [s, i] = k.split('+');
-          if (s && i) await deleteUserRecordBypass(username, s, i, 'favorite');
         })
       );
     }
