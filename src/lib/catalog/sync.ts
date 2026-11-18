@@ -1,0 +1,353 @@
+/* eslint-disable no-console */
+/**
+ * Tier B/C 全量同步引擎（CATALOG_DESIGN.md §5 Tier C，决策 3c 不设上限）
+ * - 一次启动、后台长跑；进程内循环按源分页遍历，游标持久化在 catalog_source_state，可断点续跑
+ * - 只同步列表元数据（不逐条抓详情）；按源串行 + 页间限速；失败指数退避 2s→4s→8s，连续失败暂停该源
+ * - 每轮全量完成后打 watermark，之后支持 h= 增量；成员衰减 stale/dead
+ */
+
+import type { ApiSite } from '@/lib/config';
+import { API_CONFIG } from '@/lib/config';
+
+import { CAT_KEYS,getCatalogCache } from './cache';
+import { getCatalogStore } from './db';
+import type { CatalogSourceState, IngestCandidate } from './types';
+
+const PAGE_TIMEOUT_MS = 15000;
+const DEFAULT_PAGE_DELAY_MS = 400;
+const MAX_RETRY = 3;
+const STALE_AFTER_MS = 30 * 24 * 3600 * 1000; // 30 天未见 → stale
+const DEAD_AFTER_MS = 90 * 24 * 3600 * 1000; // 90 天未见 → dead
+
+interface ListMeta {
+  page: number;
+  pagecount: number;
+  total: number;
+}
+interface ListItem {
+  vodId: string;
+  title: string;
+  poster: string;
+  year: string;
+  typeName: string;
+  remarks: string;
+  doubanId?: number;
+}
+
+export interface SyncOptions {
+  /** 每页间隔（毫秒），默认 400 */
+  pageDelayMs?: number;
+  /** 只同步这些源 */
+  sources?: string[];
+}
+
+export interface SyncProgressEntry {
+  sourceKey: string;
+  status: 'idle' | 'running' | 'paused' | 'done' | 'error';
+  typeId?: string | null;
+  page?: number;
+  pagecount?: number;
+  ingested?: number;
+  error?: string;
+  updatedAt?: number;
+}
+
+interface RunController {
+  stopRequested: boolean;
+  running: boolean;
+}
+
+function controller(): RunController {
+  const g = globalThis as unknown as { __CATALOG_SYNC__?: RunController };
+  if (!g.__CATALOG_SYNC__) g.__CATALOG_SYNC__ = { stopRequested: false, running: false };
+  return g.__CATALOG_SYNC__;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function fetchJson(url: string): Promise<any> {
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), PAGE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      headers: API_CONFIG.search.headers,
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function parseList(data: any, fallbackPage: number): { items: ListItem[]; meta: ListMeta } {
+  const arr = Array.isArray(data?.list) ? data.list : Array.isArray(data?.data) ? data.data : [];
+  const items: ListItem[] = arr
+    .map((r: any) => ({
+      vodId: String(r.vod_id ?? r.id ?? ''),
+      title: String(r.vod_name ?? r.title ?? ''),
+      poster: String(r.vod_pic ?? r.pic ?? ''),
+      year: String(r.vod_year ?? r.year ?? ''),
+      typeName: String(r.type_name ?? ''),
+      remarks: String(r.vod_remarks ?? r.remarks ?? ''),
+      doubanId: Number(r.vod_douban_id ?? r.douban_id ?? 0) || undefined
+    }))
+    .filter((r: ListItem) => r.vodId && r.title);
+  return {
+    items,
+    meta: {
+      page: Number(data?.page ?? fallbackPage),
+      pagecount: Number(data?.pagecount ?? data?.pageCount ?? 1),
+      total: Number(data?.total ?? 0)
+    }
+  };
+}
+
+function candidateFromItem(apiKey: string, it: ListItem): IngestCandidate {
+  return {
+    sourceKey: apiKey,
+    vodId: it.vodId,
+    title: it.title,
+    year: it.year,
+    typeName: it.typeName,
+    remarks: it.remarks,
+    poster: it.poster,
+    doubanId: it.doubanId
+  };
+}
+
+/** 读取源的分类列表（ttype）；不支持则返回 [null]（不分类型整体遍历） */
+async function discoverTypes(site: ApiSite): Promise<Array<{ id: string; name: string } | null>> {
+  try {
+    const data = await fetchJson(`${site.api}?ac=videolist`);
+    const ttype = Array.isArray(data?.ttype) ? data.ttype : [];
+    if (ttype.length > 0) {
+      return ttype.map((t: any) => ({
+        id: String(t.type_id ?? t.id ?? ''),
+        name: String(t.type_name ?? t.name ?? '')
+      }));
+    }
+  } catch {
+    /* 探测失败 → 不分类型 */
+  }
+  return [null];
+}
+
+/** 探测源是否支持 h= 增量参数（结果为 0/1，仅用于之后增量阶段） */
+async function probeHourSupport(site: ApiSite): Promise<boolean> {
+  try {
+    const data = await fetchJson(`${site.api}?ac=videolist&h=24&pg=1`);
+    const arr = Array.isArray(data?.list) ? data.list : Array.isArray(data?.data) ? data.data : [];
+    return arr.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function setProgress(entry: SyncProgressEntry): Promise<void> {
+  const cache = getCatalogCache();
+  if (!cache) return;
+  await cache.set(CAT_KEYS.syncProgress(entry.sourceKey), { ...entry, updatedAt: Date.now() }, 3600);
+}
+
+/**
+ * 对单个源执行一轮：从游标处继续，遍历剩余 (类型, 页)。
+ * @param maxPages 本轮最多处理的页数（后台长跑传较大值；cron 场景传小值）
+ */
+export async function syncSource(
+  site: ApiSite,
+  opts: SyncOptions & { maxPages?: number } = {}
+): Promise<{ pages: number; ingested: number; done: boolean }> {
+  const store = getCatalogStore();
+  if (!store) return { pages: 0, ingested: 0, done: false };
+  const cache = getCatalogCache();
+  const maxPages = opts.maxPages ?? 5;
+  const delay = opts.pageDelayMs ?? DEFAULT_PAGE_DELAY_MS;
+
+  // 每源锁，防并发重复跑
+  if (cache) {
+    const ok = await cache.setNx(CAT_KEYS.syncLock(site.key), site.key, 600);
+    if (!ok) return { pages: 0, ingested: 0, done: false };
+  }
+
+  const now = () => Date.now();
+  let state: CatalogSourceState = (await store.getSourceState(site.key)) ?? {
+    source_key: site.key,
+    tier: 'full',
+    cursor_page: 0,
+    cursor_type: null,
+    supports_h_param: null,
+    watermark_ms: 0,
+    profile_count: 0,
+    member_count: 0,
+    stale_count: 0,
+    last_run_at: now(),
+    last_status: 'running',
+    last_error: null
+  };
+  state.last_run_at = now();
+  state.last_status = 'running';
+  await store.saveSourceState(state);
+
+  const types = await discoverTypes(site);
+  // 游标定位：找到当前类型与续跑页
+  let typeIdx = types.findIndex(
+    (t) => (t === null ? state.cursor_type === null : t.id === state.cursor_type)
+  );
+  if (typeIdx < 0) typeIdx = state.cursor_type === '' || state.cursor_type === null ? 0 : 0;
+  let page = state.cursor_page + 1;
+  let pagesRun = 0;
+  let ingested = 0;
+  let consecutiveErrors = 0;
+
+  outer: for (; typeIdx < types.length; typeIdx++) {
+    const t = types[typeIdx];
+    // 类型名回写游标
+    state.cursor_type = t === null ? '' : t.id;
+    state.cursor_page = page - 1;
+    for (; page <= 100000; page++) {
+      if (controller().stopRequested || pagesRun >= maxPages) break outer;
+      let data: any;
+      try {
+        const url =
+          `${site.api}?ac=videolist` +
+          (t ? `&t=${encodeURIComponent(t.id)}` : '') +
+          `&pg=${page}`;
+        data = await fetchJson(url);
+        consecutiveErrors = 0;
+      } catch (err) {
+        consecutiveErrors++;
+        const msg = (err as Error)?.message ?? String(err);
+        state.last_error = `pg=${page}: ${msg}`;
+        await store.saveSourceState(state);
+        await setProgress({
+          sourceKey: site.key,
+          status: 'error',
+          typeId: t?.id ?? null,
+          page,
+          error: msg
+        });
+        if (consecutiveErrors >= MAX_RETRY) {
+          state.last_status = 'paused';
+          await store.saveSourceState(state);
+          break outer;
+        }
+        const backoff = Math.min(2000 * Math.pow(2, consecutiveErrors - 1), 30000);
+        await sleep(backoff);
+        page--; // 重试同一页
+        continue;
+      }
+
+      const { items, meta } = parseList(data, page);
+      for (const it of items) {
+        try {
+          const res = await store.ingest(candidateFromItem(site.key, it));
+          if (res.clusterId) ingested++;
+        } catch {
+          /* 单条失败不中断 */
+        }
+      }
+      pagesRun++;
+
+      // 无 pagecount 的源：空页即终止该类型（有 pagecount 则以其为准）
+      const hasPagecount = Number.isFinite(meta.pagecount) && meta.pagecount >= 1;
+      state.cursor_page = page;
+      state.member_count += items.length;
+      await store.saveSourceState(state);
+      await setProgress({
+        sourceKey: site.key,
+        status: 'running',
+        typeId: t?.id ?? null,
+        page,
+        pagecount: hasPagecount ? meta.pagecount : undefined,
+        ingested
+      });
+
+      if (items.length === 0) break;
+      if (hasPagecount && page >= meta.pagecount) break;
+      await sleep(delay);
+    }
+    page = 1; // 下一个类型从头开始
+  }
+
+  const done = typeIdx >= types.length;
+  if (done) {
+    // 全量完成：打水位、探增量、衰减
+    state.watermark_ms = now();
+    state.cursor_page = 0;
+    state.cursor_type = null;
+    state.last_status = 'done';
+    state.last_error = null;
+    state.supports_h_param = (await probeHourSupport(site)) ? 1 : 0;
+  } else {
+    state.last_status = controller().stopRequested ? 'paused' : 'running';
+  }
+  await store.saveSourceState(state);
+  await setProgress({
+    sourceKey: site.key,
+    status: done ? 'done' : 'running',
+    ingested
+  });
+  if (cache) await cache.release(CAT_KEYS.syncLock(site.key), site.key);
+  if (done) await decaySourceMembers(site.key);
+  return { pages: pagesRun, ingested, done };
+}
+
+/** 成员衰减：长期未见 → stale → dead（并回收 profile 计数） */
+async function decaySourceMembers(sourceKey: string): Promise<void> {
+  const store = getCatalogStore();
+  if (!store) return;
+  try {
+    await store.decayMembers(sourceKey, Date.now(), STALE_AFTER_MS, DEAD_AFTER_MS);
+  } catch (err) {
+    console.error('[catalog] decay failed:', (err as Error)?.message ?? err);
+  }
+}
+
+/** 后台长跑：按可用源轮转，直到全部 done 或请求停止 */
+export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): Promise<boolean> {
+  const c = controller();
+  if (c.running) return false;
+  c.running = true;
+  c.stopRequested = false;
+
+  const run = async () => {
+    try {
+      const targets = sites.filter((s) => !opts.sources?.length || opts.sources.includes(s.key));
+      let allDone = false;
+      while (!allDone && !c.stopRequested) {
+        allDone = true;
+        for (const site of targets) {
+          if (c.stopRequested) break;
+          const r = await syncSource(site, { ...opts, maxPages: 20 });
+          if (!r.done) allDone = false;
+        }
+      }
+    } catch (err) {
+      console.error('[catalog] full sync crashed:', (err as Error)?.message ?? err);
+    } finally {
+      c.running = false;
+    }
+  };
+  void run();
+  return true;
+}
+
+export function stopFullSync(): void {
+  controller().stopRequested = true;
+}
+
+export function isSyncRunning(): boolean {
+  return controller().running;
+}
+
+export async function getSyncProgress(sourceKeys: string[]): Promise<SyncProgressEntry[]> {
+  const cache = getCatalogCache();
+  if (!cache) return [];
+  const out: SyncProgressEntry[] = [];
+  for (const k of sourceKeys) {
+    const p = await cache.get<SyncProgressEntry>(CAT_KEYS.syncProgress(k));
+    if (p) out.push(p);
+  }
+  return out;
+}

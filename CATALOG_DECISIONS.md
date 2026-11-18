@@ -78,8 +78,30 @@
 | 6.7 | 前端补充跳过 emby / shortdrama 成员（这两类 id 语义不同，不能用 vod_id 直接回源） | 避免错误请求 | `play/page.tsx` mergeCatalogSources 头部过滤 |
 | 6.8 | `searchProfiles` 同步实现（better-sqlite3 风格 prepare/get/all），排序用 `hit_count DESC, member_count DESC`，检索路径=别名表+标题索引+norm/canonical LIKE | 结果确定性优先；不引入 FTS5（node:sqlite 对 FTS 虚拟表支持未验证） | `db/sqlite.ts` searchProfiles |
 
-## 7. 待你确认的关键默认（优先级最高）
+## 7. 全量同步 / 审核队列 / 合并（P4）
+
+| # | 决定 | 理由 | 修改方式 |
+|---|---|---|---|
+| 7.1 | 同步为**进程内后台长跑**：`POST /api/catalog/sync/start` 一次调用循环到全部完成；`DELETE /api/catalog/sync/start` 优雅停止。未接 /api/cron 分片驱动 | 你选了"一次性长跑"（§11.4 决策2）；自托管进程常驻可行；游标续跑保证崩溃可恢复 | `sync.ts` startFullSync/syncSource |
+| 7.2 | 每源**串行分页**+页间隔默认 400ms（`pageDelayMs` 可调）；失败指数退避 2s→4s→8s（封顶 30s），连续 3 次失败该源置 `paused` 跳过 | 与设计的限流要求一致；单源打爆不影响其它源 | `sync.ts` 常量与 MAX_RETRY |
+| 7.3 | 类型遍历用 `?ac=videolist` 返回的 `ttype`；不支持时退化为不分类型整体 `pg` 遍历；无 `pagecount` 的源以"空页"终止 | 苹果CMS通用协议 + 兜底终止条件（§5 要求防死循环） | `sync.ts` discoverTypes |
+| 7.4 | `h=` 增量探测（`supports_h_param`）在**全量完成后**才执行并存结果；增量阶段（水位后按 h 拉更新）代码预留但未启用 | 首轮全量优先；增量需要水位基线才有意义 | `sync.ts` probeHourSupport |
+| 7.5 | 每页处理完即写游标（`cursor_page`/`cursor_type`）+ KV 进度（`cat:sync:progress:<src>`，TTL 1h）；每源 `cat:sync:lock:<src>` SETNX 防并发 | 断点续跑已实测：停止后重启从 26 页继续 | `sync.ts` setProgress/syncSource |
+| 7.6 | 衰减参数：30 天未见 → stale，再 90 天 → dead（`decayMembers`，只在全源 done 后跑）；dead 成员保留行、档案计数同步下降 | 设计未给具体天数，取保守值；误判可通过后续同步自动复活（upsert 置回 active） | `db/sqlite.ts` decayMembers、`sync.ts` 常量 |
+| 7.7 | 审核队列 `enqueueReview` 时新 cluster 尚未创建 → ingest 创建后**回填 right_cluster**（否则人工 approve 无法 merge） | 冒烟实测驱动的正确性修复 | `db/sqlite.ts` ingest |
+| 7.8 | 审核裁决三种：approve（right→left 合并）/ reject / keep_apart（仅标记）；merge 快照存成员列表，`POST /api/catalog/merge/undo` 按快照撤销（`undone` 列防重复撤销） | §6.2 API 约定；ALTER 幂等迁移不加新表 | `merge.ts`、`api/catalog/review`、`api/catalog/merge/undo` |
+| 7.9 | 审核/合并/同步控制 API 全部走 `catalogApiGuard`（**管理员**鉴权）；search/cluster 等读接口仍是普通登录用户 | 写操作和运行控制属于管理功能 | `api-auth.ts` 复用 |
+| 7.10 | `mergeClusters` 简化实现：全成员移动+计数重算+merged 标记+日志；未做字段级冲突合并（如 douban ID 互换） | 首版够用；冲突处理留给 P5 管理页细化 | `merge.ts` |
+| 7.11 | 真实源全量同步会在 dev 库产生大量数据（实测 量子源 8216 页）；`syncSource` 的 `member_count` 是累计处理数（含重复 ingest），非去重后计数 | 观测字段语义要注意；P5 概览以 stats() 的 DB 计数为准 | `db/sqlite.ts` saveSourceState |
+
+## 8. 待你确认的关键默认（优先级最高）
 
 1. **默认开启**：只要 KV 是 redis/kvrocks，目录功能默认开启（1.1/1.2）。如希望默认关闭、显式 `CATALOG_ENABLED=true` 才开，改 `envFlag('CATALOG_ENABLED', true)` 的默认值即可。
 2. **噪声词表与打分权重**（2.3/2.5）：这批词和权重是按常见资源站模式拍的，上线后可用审核队列的误判样本迭代。
 3. **收藏/播放记录只做"关联预热"不写新表**（4.1）：P6 灰度开关打开后才双写 `user_media_records`。
+
+## 9. 开发环境数据说明
+
+- dev 库（`data/catalog.db`）在 P4 冒烟中真实同步了**量子源前 31 页（约 620 条）**，游标停在 31/8216，`last_status=paused`。要清空可手动执行：
+  `DELETE FROM catalog_source_state; DELETE FROM catalog_members WHERE source_key='lz'; VACUUM;`
+  或直接删除 `data/catalog.db` 让其重建。冒烟专用标题（冒烟测试作品/P3测试影片/P4审核作品）已用 `scripts/catalog-clean-smoke.mjs` 清除。

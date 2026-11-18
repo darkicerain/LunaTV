@@ -77,6 +77,33 @@ export interface IMCatalogStoreApi {
   ): Promise<CatalogReviewItem | null>;
 
   /* ---------- 审计 ---------- */
+  getMergeLog(
+    logId: string
+  ): Promise<{
+    log_id: string;
+    action: string;
+    from_id: string;
+    to_id: string;
+    score: number | null;
+    snapshot: string;
+    actor: string;
+    created_at: number;
+    undone: number;
+  } | null>;
+  listMergeLogs(limit?: number): Promise<
+    Array<{
+      log_id: string;
+      action: string;
+      from_id: string;
+      to_id: string;
+      score: number | null;
+      actor: string;
+      created_at: number;
+      undone: number;
+    }>
+  >;
+  markMergeLogUndone(logId: string, actor: string, ts: number): Promise<void>;
+
   logMerge(entry: {
     logId: string;
     action: string;
@@ -108,6 +135,14 @@ export interface IMCatalogStoreApi {
   /* ---------- 档案检索（只读） ---------- */
   searchProfiles(query: string, limit?: number): CatalogSearchHit[];
 
+  /* ---------- 成员衰减（P4） ---------- */
+  decayMembers(
+    sourceKey: string,
+    now: number,
+    staleAfterMs: number,
+    deadAfterMs: number
+  ): Promise<{ stale: number; dead: number }>;
+
   /* ---------- 统计 ---------- */
   stats(): Promise<CatalogStats>;
 
@@ -133,6 +168,11 @@ export function getCatalogStore(): IMCatalogStoreApi | null {
   );
   instance = null;
   return instance;
+}
+
+/** 测试注入：让 merge.ts 等服务代码使用指定 store */
+export function setCatalogStoreForTest(store: IMCatalogStoreApi | null): void {
+  instance = store;
 }
 
 export function resetCatalogStoreForTest(): void {

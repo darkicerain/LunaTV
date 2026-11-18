@@ -255,8 +255,7 @@ describe('catalog store: ingest / resolve', () => {
     expect(st.members).toBeGreaterThanOrEqual(1);
   });
 
-  it('searchProfiles：按归一化标题检索跨源成员（P3 目录检索）', async () => {
-    const a = await store.ingest(candidate({ title: '灵笼 第二季', year: '2024' }));
+  it('searchProfiles：按归一化标题检索跨源成员（P3 目录检索）', async () => {    const a = await store.ingest(candidate({ title: '灵笼 第二季', year: '2024' }));
     await store.ingest(
       candidate({ sourceKey: 'srcB', vodId: '555', title: '灵笼 第2季', year: '2024' })
     );
@@ -276,5 +275,89 @@ describe('catalog store: ingest / resolve', () => {
     expect(store.searchProfiles('不存在的片子xyz', 10)).toHaveLength(0);
     // 空查询无结果
     expect(store.searchProfiles('   ', 10)).toHaveLength(0);
+  });
+
+  it('审核队列：中置信度候选入队，right_cluster 回填，可列出并可裁决', async () => {
+    // 构造 0.62~0.88 的候选：同 normTitle + 季标记一致，年份差 2（打分不给年份分）→ 入队但新建 cluster
+    const a = await store.ingest(candidate({ title: '审核队列作品', year: '2015' }));
+    const b = await store.ingest(
+      candidate({
+        sourceKey: 'srcB',
+        vodId: '246',
+        title: '审核队列作品',
+        year: '2017'
+      })
+    );
+    expect(b.decision.needsReview).toBe(true);
+    expect(b.created).toBe(true);
+    expect(b.decision.score).toBeGreaterThanOrEqual(0.62);
+    expect(b.decision.score).toBeLessThan(0.88);
+
+    const pending = await store.listReviews('pending', 10, 0);
+    const item = pending.find((r) => r.right_cluster === b.clusterId)!;
+    expect(item).toBeTruthy();
+    expect(item.left_cluster).toBe(a.clusterId);
+    expect(item.kind).toBe('merge_candidate');
+    expect(await store.countReviews('pending')).toBeGreaterThanOrEqual(1);
+
+    await store.decideReview(item.review_id, 'approved', 'user:admin');
+    expect((await store.getReview(item.review_id))?.status).toBe('approved');
+  });
+
+  it('mergeClusters/undoMerge：成员移动 + 快照撤销（服务层）', async () => {
+    const a = await store.ingest(candidate({ title: '撤销测试作品', year: '2016' }));
+    const b = await store.ingest(
+      candidate({ sourceKey: 'srcB', vodId: '991', title: '撤销测试作品 II', year: '2016' })
+    );
+    if (b.clusterId === a.clusterId) throw new Error('expected separate clusters');
+
+    const db = await import('@/lib/catalog/db');
+    db.setCatalogStoreForTest(store);
+    const { mergeClusters, undoMerge } = await import('@/lib/catalog/merge');
+
+    const m = await mergeClusters(b.clusterId, a.clusterId, { score: 0.95, actor: 'test' });
+    expect(m.ok).toBe(true);
+    expect(m.moved).toBe(1);
+    expect((await store.getProfile(a.clusterId))?.member_count).toBe(2);
+    expect((await store.getProfile(b.clusterId))?.state).toBe('merged');
+
+    const log = await store.getMergeLog(m.logId!);
+    expect(log?.action).toBe('merge');
+    expect(log?.undone).toBe(0);
+    const logs = await store.listMergeLogs(10);
+    expect(logs.some((l) => l.log_id === m.logId)).toBe(true);
+
+    const u = await undoMerge(m.logId!, 'test');
+    expect(u.ok).toBe(true);
+    expect((await store.getMember('srcB', '991'))?.cluster_id).toBe(b.clusterId);
+    expect((await store.getProfile(b.clusterId))?.state).toBe('active');
+    expect((await store.getProfile(a.clusterId))?.member_count).toBe(1);
+    expect((await store.getMergeLog(m.logId!))?.undone).toBe(1);
+    // 重复撤销应失败
+    const u2 = await undoMerge(m.logId!, 'test');
+    expect(u2.ok).toBe(false);
+
+    db.setCatalogStoreForTest(null);
+    db.resetCatalogStoreForTest();
+  });
+
+  it('decayMembers：长期未见的成员 → stale → dead，档案计数同步下降', async () => {
+    const a = await store.ingest(candidate({ title: '衰减测试片', year: '2019' }));
+    const b = await store.ingest(
+      candidate({ sourceKey: 'srcB', vodId: '777', title: '衰减测试片', year: '2019' })
+    );
+    expect(b.clusterId).toBe(a.clusterId);
+    expect((await store.getProfile(a.clusterId))?.member_count).toBe(2);
+
+    const future = Date.now() + 31 * 24 * 3600 * 1000;
+    const r1 = await store.decayMembers('srcB', future, 30 * 24 * 3600 * 1000, 90 * 24 * 3600 * 1000);
+    expect(r1.stale).toBe(1);
+    expect((await store.getMember('srcB', '777'))?.state).toBe('stale');
+    expect((await store.getProfile(a.clusterId))?.member_count).toBe(1);
+
+    const future2 = Date.now() + 91 * 24 * 3600 * 1000;
+    const r2 = await store.decayMembers('srcB', future2, 30 * 24 * 3600 * 1000, 90 * 24 * 3600 * 1000);
+    expect(r2.dead).toBe(1);
+    expect((await store.getMember('srcB', '777'))?.state).toBe('dead');
   });
 });

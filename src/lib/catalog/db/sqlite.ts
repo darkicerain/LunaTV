@@ -120,6 +120,14 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
 
   private initTables(): void {
     for (const stmt of CATALOG_DDL_SQLITE) this.db.exec(stmt);
+    // 轻量列迁移（幂等）：merge_log 撤销标记
+    try {
+      this.db.exec(
+        `ALTER TABLE catalog_merge_log ADD COLUMN undone INTEGER NOT NULL DEFAULT 0`
+      );
+    } catch {
+      /* 列已存在 */
+    }
     const now = Date.now();
     this.setMeta('schema_version', '1');
     this.setMeta('norm_version', String(normVersion()));
@@ -663,6 +671,13 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         .run(ext.type, ext.value, clusterId);
     }
 
+    // 审核候选的 right_cluster 此时才存在，回填供人工审核后 merge 使用
+    if (created && decision.reviewId) {
+      this.db
+        .prepare('UPDATE catalog_review_queue SET right_cluster = ? WHERE review_id = ?')
+        .run(clusterId, decision.reviewId);
+    }
+
     if (created) {
       await this.updateProfileStats(clusterId, now);
     } else {
@@ -833,6 +848,46 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       );
   }
 
+  async getMergeLog(logId: string): Promise<{
+    log_id: string;
+    action: string;
+    from_id: string;
+    to_id: string;
+    score: number | null;
+    snapshot: string;
+    actor: string;
+    created_at: number;
+    undone: number;
+  } | null> {
+    const row = this.db
+      .prepare('SELECT * FROM catalog_merge_log WHERE log_id = ?')
+      .get(logId);
+    return (row as any) ?? null;
+  }
+
+  async listMergeLogs(limit = 50): Promise<Array<{
+    log_id: string;
+    action: string;
+    from_id: string;
+    to_id: string;
+    score: number | null;
+    actor: string;
+    created_at: number;
+    undone: number;
+  }>> {
+    return this.db
+      .prepare(
+        'SELECT log_id, action, from_id, to_id, score, actor, created_at, undone FROM catalog_merge_log ORDER BY created_at DESC LIMIT ?'
+      )
+      .all(Math.max(1, Math.min(limit, 200))) as any[];
+  }
+
+  async markMergeLogUndone(logId: string, actor: string, ts: number): Promise<void> {
+    this.db
+      .prepare('UPDATE catalog_merge_log SET undone = 1, actor = ? WHERE log_id = ?')
+      .run(`${actor}(undo@${ts})`, logId);
+  }
+
   /* ---------------- 元信息 ---------------- */
 
   async getMeta(key: string): Promise<string | null> {
@@ -846,6 +901,55 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
       )
       .run(key, value);
+  }
+
+  /* ---------------- 成员衰减 ---------------- */
+
+  async decayMembers(
+    sourceKey: string,
+    now: number,
+    staleAfterMs: number,
+    deadAfterMs: number
+  ): Promise<{ stale: number; dead: number }> {
+    const staleCut = now - staleAfterMs;
+    const deadCut = now - deadAfterMs;
+
+    // active 且长期未见 → stale
+    const r1 = this.db
+      .prepare(
+        `UPDATE catalog_members SET state = 'stale'
+         WHERE source_key = ? AND state = 'active' AND last_seen_at < ?`
+      )
+      .run(sourceKey, staleCut);
+    // stale 且更久未见 → dead
+    const r2 = this.db
+      .prepare(
+        `UPDATE catalog_members SET state = 'dead'
+         WHERE source_key = ? AND state = 'stale' AND last_seen_at < ?`
+      )
+      .run(sourceKey, deadCut);
+
+    // 受影响 cluster 重算 active 计数
+    const affected = this.db
+      .prepare(
+        `SELECT DISTINCT cluster_id FROM catalog_members WHERE source_key = ? AND state IN ('stale','dead')`
+      )
+      .all(sourceKey) as Array<{ cluster_id: string }>;
+    for (const a of affected) {
+      this.updateProfileStatsSync(a.cluster_id, now);
+    }
+    return { stale: Number(r1.changes ?? 0), dead: Number(r2.changes ?? 0) };
+  }
+
+  private updateProfileStatsSync(clusterId: string, ts: number): void {
+    this.db
+      .prepare(
+        `UPDATE catalog_profiles SET
+          member_count = (SELECT COUNT(*) FROM catalog_members WHERE cluster_id = ? AND state = 'active'),
+          updated_at = ?
+         WHERE cluster_id = ?`
+      )
+      .run(clusterId, ts, clusterId);
   }
 
   /* ---------------- 档案检索（只读） ---------------- */
