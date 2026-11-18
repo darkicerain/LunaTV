@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
-import { ingestRecordBypass } from '@/lib/catalog/ingest';
+import { deleteUserRecordBypass, ingestRecordBypass } from '@/lib/catalog/ingest';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
@@ -335,14 +335,22 @@ export async function POST(request: NextRequest) {
 
     await db.saveReminder(authInfo.username, source, id, finalReminder);
 
-    // 目录关联预热（fire-and-forget）
+    // 目录关联预热（fire-and-forget）；开关开启时同步双写 user_media_records
     void ingestRecordBypass({
       sourceKey: source,
       vodId: id,
       title: finalReminder.title,
       year: finalReminder.year,
       cover: finalReminder.cover,
-      remarks: finalReminder.remarks
+      remarks: finalReminder.remarks,
+      username: authInfo.username,
+      kind: 'reminder',
+      record: {
+        total_episodes: finalReminder.total_episodes,
+        search_title: finalReminder.search_title,
+        origin: finalReminder.origin ?? null,
+        save_time: finalReminder.save_time,
+      },
     });
 
     const successResponse = { success: true };
@@ -483,6 +491,7 @@ export async function DELETE(request: NextRequest) {
         return NextResponse.json(errorResponse, { status: 400 });
       }
       await db.deleteReminder(username, source, id);
+      void deleteUserRecordBypass(username, source, id, 'reminder');
     } else {
       // 清空全部
       const all = await db.getAllReminders(username);
@@ -496,6 +505,12 @@ export async function DELETE(request: NextRequest) {
         Object.keys(all).map(async (k) => {
           const [s, i] = k.split('+');
           if (s && i) await db.deleteReminder(username, s, i);
+        })
+      );
+      await Promise.all(
+        Object.keys(all).map(async (k) => {
+          const [s, i] = k.split('+');
+          if (s && i) await deleteUserRecordBypass(username, s, i, 'reminder');
         })
       );
     }

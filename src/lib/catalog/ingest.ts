@@ -7,6 +7,7 @@
 import { generateStorageKey } from '@/lib/db';
 import type { SearchResult } from '@/lib/types';
 
+import { getCatalogConfig } from './config';
 import { getCatalogStore } from './db';
 import type { IngestCandidate } from './types';
 
@@ -96,6 +97,18 @@ export async function ingestRecordBypass(args: {
   remarks?: string;
   doubanId?: number | string;
   type?: string;
+  /** P6 双写（CATALOG_USER_RECORDS_LOCAL_ID=true 时调用方传入） */
+  username?: string;
+  kind?: 'playrecord' | 'favorite' | 'reminder';
+  record?: {
+    episode_index?: number;
+    play_time?: number;
+    total_time?: number;
+    total_episodes?: number;
+    origin?: string | null;
+    search_title?: string | null;
+    save_time?: number;
+  };
 }): Promise<string | null> {
   const store = getCatalogStore();
   if (!store || !args.sourceKey || !args.vodId || !args.title) return null;
@@ -116,11 +129,55 @@ export async function ingestRecordBypass(args: {
         res.clusterId,
         true
       );
+      // 灰度双写：新表 user_media_records（本地 ID 形态），旧表由调用方照旧写入
+      if (args.username && args.kind && getCatalogConfig().userRecordsLocalId) {
+        const now = Date.now();
+        await store.upsertUserRecord({
+          username: args.username,
+          cluster_id: res.clusterId,
+          kind: args.kind,
+          active_source_key: args.sourceKey,
+          active_vod_id: args.vodId,
+          episode_index: args.record?.episode_index ?? 0,
+          play_time: args.record?.play_time ?? 0,
+          total_time: args.record?.total_time ?? 0,
+          title: args.title,
+          cover: args.cover ?? null,
+          year: args.year ?? null,
+          total_episodes: args.record?.total_episodes ?? 0,
+          remarks: args.remarks ?? null,
+          douban_id: args.doubanId != null ? String(args.doubanId) : null,
+          type: args.type ?? null,
+          origin: args.record?.origin ?? null,
+          search_title: args.record?.search_title ?? null,
+          created_at: args.record?.save_time || now,
+          updated_at: now
+        });
+      }
     }
     return res.clusterId || null;
   } catch (err) {
     console.error('[catalog] record bypass failed:', (err as Error)?.message ?? err);
     return null;
+  }
+}
+
+/** 删除用户记录时同步删除本地 ID 形态（灰度双写的一侧）。fire-and-forget。 */
+export async function deleteUserRecordBypass(
+  username: string,
+  sourceKey: string,
+  vodId: string,
+  kind: 'playrecord' | 'favorite' | 'reminder'
+): Promise<void> {
+  const cfg = getCatalogConfig();
+  if (!cfg.enabled || !cfg.userRecordsLocalId) return;
+  const store = getCatalogStore();
+  if (!store) return;
+  try {
+    const clusterId = await clusterIdForStorageKey(sourceKey, vodId);
+    if (clusterId) await store.deleteUserRecord(username, clusterId, kind);
+  } catch (err) {
+    console.error('[catalog] delete user record bypass failed:', (err as Error)?.message ?? err);
   }
 }
 

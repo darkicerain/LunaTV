@@ -3,7 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
-import { ingestRecordBypass } from '@/lib/catalog/ingest';
+import { deleteUserRecordBypass, ingestRecordBypass } from '@/lib/catalog/ingest';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
@@ -293,7 +293,7 @@ export async function POST(request: NextRequest) {
 
     await db.savePlayRecord(authInfo.username, source, id, finalRecord);
 
-    // 目录关联预热（fire-and-forget，不影响播放记录主流程）
+    // 目录关联预热（fire-and-forget，不影响播放记录主流程）；开关开启时同步双写 user_media_records
     void ingestRecordBypass({
       sourceKey: source,
       vodId: id,
@@ -302,7 +302,17 @@ export async function POST(request: NextRequest) {
       cover: finalRecord.cover,
       remarks: finalRecord.remarks,
       doubanId: finalRecord.douban_id,
-      type: finalRecord.type
+      type: finalRecord.type,
+      username: authInfo.username,
+      kind: 'playrecord',
+      record: {
+        episode_index: finalRecord.index,
+        play_time: finalRecord.play_time,
+        total_time: finalRecord.total_time,
+        total_episodes: finalRecord.total_episodes,
+        search_title: finalRecord.search_title,
+        save_time: finalRecord.save_time,
+      },
     });
 
     // 更新播放统计（如果存储类型支持）
@@ -450,6 +460,7 @@ export async function DELETE(request: NextRequest) {
       }
 
       await db.deletePlayRecord(username, source, id);
+      void deleteUserRecordBypass(username, source, id, 'playrecord');
     } else {
       // 未提供 key，则清空全部播放记录
       // 目前 DbManager 没有对应方法，这里直接遍历删除
@@ -458,6 +469,12 @@ export async function DELETE(request: NextRequest) {
         Object.keys(all).map(async (k) => {
           const [s, i] = k.split('+');
           if (s && i) await db.deletePlayRecord(username, s, i);
+        })
+      );
+      await Promise.all(
+        Object.keys(all).map(async (k) => {
+          const [s, i] = k.split('+');
+          if (s && i) await deleteUserRecordBypass(username, s, i, 'playrecord');
         })
       );
     }

@@ -111,7 +111,15 @@
 2. **噪声词表与打分权重**（2.3/2.5）：这批词和权重是按常见资源站模式拍的，上线后可用审核队列的误判样本迭代。
 3. **收藏/播放记录只做"关联预热"不写新表**（4.1）：P6 灰度开关打开后才双写 `user_media_records`。
 
-## 10. 开发环境数据说明
+## 10. 用户记录本地 ID 化（P6）
+
+1. **双写接入点**：`ingestRecordBypass` 增加可选 `username/kind/record` 参数；仅当 `CATALOG_USER_RECORDS_LOCAL_ID=true` 且传入 username+kind 时，在 ingest 解析出 cluster 后写 `user_media_records`（upsert，键 = username+cluster+kind）。三个旧接口（favorites/playrecords/reminders POST）调用处全部传入这些参数——开关关闭时行为与之前完全一致（只关联预热）。
+2. **删除侧**：新增 `deleteUserRecordBypass()`，旧接口 DELETE（单条与清空）成功后 fire-and-forget 删除新表行；按旧 key 经 `clusterIdForStorageKey` 反查 cluster，未关联记录天然跳过。
+3. **灰度读 API 形态**：`GET /api/catalog/records?kind=playrecord|favorite|reminder&limit`（用户鉴权即可，不要求管理员）。响应 `records` 是 map，key 沿用旧语义 `<source>+<vodId>`（无活动源时 `cluster+<id>`），值包含旧字段（`source_name`、`index`）并附 `cluster_id` 等本地字段。**旧 GET /api/playrecords 等读路径完全不动**，前端暂不切换——切换属 P6 之后的收益项（继续观看按 cluster 聚合），等灰度数据稳定后再做。
+4. **开关默认关**：`CATALOG_USER_RECORDS_LOCAL_ID` 默认 false；开启需要重启服务（配置有进程内缓存）。dev 验证时用 `$env:CATALOG_USER_RECORDS_LOCAL_ID='1'; pnpm dev`。
+5. **不做迁移回填**：历史旧表记录没有自动迁移进新表（migrate-records API 只产出报告不迁移）。灰度期新表只有开关开启后的增量；如果决定全面切换，需要一次性回填脚本（按 `record_key_map` 反查 cluster 写新表），暂未实现。
+
+## 11. 开发环境数据说明
 
 - dev 库（`data/catalog.db`）在 P4 冒烟中真实同步了**量子源前 31 页（约 620 条）**，游标停在 31/8216，`last_status=paused`。要清空可手动执行：
   `DELETE FROM catalog_source_state; DELETE FROM catalog_members WHERE source_key='lz'; VACUUM;`
