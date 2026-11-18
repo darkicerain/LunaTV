@@ -173,6 +173,7 @@ export async function POST(request: NextRequest) {
 
   report.tookMs = Date.now() - startedAt;
   await store.setMeta('records_migrated_at', String(Date.now()));
+  await store.setMeta('records_migrate_report', JSON.stringify(report));
 
   return NextResponse.json(report);
 }
@@ -184,6 +185,14 @@ export async function GET(request: NextRequest) {
 
   const store = getCatalogStore()!;
   const at = await store.getMeta('records_migrated_at');
+  const reportJson = await store.getMeta('records_migrate_report');
+  if (reportJson) {
+    try {
+      return NextResponse.json(JSON.parse(reportJson));
+    } catch {
+      /* 报告损坏则回退旧形态 */
+    }
+  }
   const mapped = await store.stats();
   return NextResponse.json({
     lastRunAt: at ? Number.parseInt(at, 10) : null,

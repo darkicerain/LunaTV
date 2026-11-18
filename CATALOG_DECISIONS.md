@@ -94,13 +94,24 @@
 | 7.10 | `mergeClusters` 简化实现：全成员移动+计数重算+merged 标记+日志；未做字段级冲突合并（如 douban ID 互换） | 首版够用；冲突处理留给 P5 管理页细化 | `merge.ts` |
 | 7.11 | 真实源全量同步会在 dev 库产生大量数据（实测 量子源 8216 页）；`syncSource` 的 `member_count` 是累计处理数（含重复 ingest），非去重后计数 | 观测字段语义要注意；P5 概览以 stats() 的 DB 计数为准 | `db/sqlite.ts` saveSourceState |
 
-## 8. 待你确认的关键默认（优先级最高）
+## 8. 目录管理页（P5）
+
+| # | 决定 | 理由 | 修改方式 |
+|---|---|---|---|
+| 8.1 | 管理页放 `/admin/catalog`（挂在 P0 的 AdminShell 独立布局下），六个 Tab：概览/待确认队列/档案检索/同步控制/记录迁移/审计；客户端组件 + 现有 /api/catalog/* 管理接口 | §6.3 要求的完整内容；无需新增页面级 API | `src/app/admin/catalog/page.tsx` |
+| 8.2 | AdminShell 导航登记「视频目录」；`/admin` 项的激活判断改为精确匹配（子页面不再同时高亮两项） | 原 startsWith 逻辑在只有一个子页时无暴露 | `AdminShell.tsx` ADMIN_NAV |
+| 8.3 | 新增 `POST /api/catalog/member/move`：手动移动成员 + 计数重算 + 写 move-member 审计（复用 merge_log 表，action 区分） | §6.3「支持手动移动成员」；不建新表 | `api/catalog/member/move/route.ts` |
+| 8.4 | 迁移报告持久化到 `catalog_meta.records_migrate_report`，GET 直接回放上次报告 | 管理页要"可重跑可回看"；meta 表本来就是干这个的 | `api/catalog/migrate-records/route.ts` GET/POST |
+| 8.5 | 同步控制页 5s 轮询进度（KV progress），支持勾选源启动；运行中禁用启动 | 长跑场景需要可视化；SETNX 锁保证并发安全 | `admin/catalog/page.tsx` SyncTab |
+| 8.6 | 页面无自动化测试（客户端管理页，冒烟以页面渲染 200 + API 全链路为准） | 项目无前端组件测试基座 | — |
+
+## 9. 待你确认的关键默认（优先级最高）
 
 1. **默认开启**：只要 KV 是 redis/kvrocks，目录功能默认开启（1.1/1.2）。如希望默认关闭、显式 `CATALOG_ENABLED=true` 才开，改 `envFlag('CATALOG_ENABLED', true)` 的默认值即可。
 2. **噪声词表与打分权重**（2.3/2.5）：这批词和权重是按常见资源站模式拍的，上线后可用审核队列的误判样本迭代。
 3. **收藏/播放记录只做"关联预热"不写新表**（4.1）：P6 灰度开关打开后才双写 `user_media_records`。
 
-## 9. 开发环境数据说明
+## 10. 开发环境数据说明
 
 - dev 库（`data/catalog.db`）在 P4 冒烟中真实同步了**量子源前 31 页（约 620 条）**，游标停在 31/8216，`last_status=paused`。要清空可手动执行：
   `DELETE FROM catalog_source_state; DELETE FROM catalog_members WHERE source_key='lz'; VACUUM;`

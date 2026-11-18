@@ -1,0 +1,538 @@
+/* eslint-disable react-hooks/exhaustive-deps */
+'use client';
+
+import {
+  ArrowRightLeft,
+  Check,
+  Database,
+  Play,
+  RefreshCw,
+  Search,
+  Split,
+  Square,
+  Undo2,
+  X} from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+
+/**
+ * 目录管理页（CATALOG_DESIGN.md §6.3，P5）：
+ * 概览 / 待确认队列 / 档案检索 / 同步控制 / 记录迁移 / 审计。
+ * 挂在 /admin 独立布局下，复用 /api/catalog/* 管理接口。
+ */
+
+type Tab = 'overview' | 'review' | 'profiles' | 'sync' | 'migrate' | 'audit';
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'overview', label: '概览' },
+  { id: 'review', label: '待确认队列' },
+  { id: 'profiles', label: '档案检索' },
+  { id: 'sync', label: '同步控制' },
+  { id: 'migrate', label: '记录迁移' },
+  { id: 'audit', label: '审计' }
+];
+
+async function api(path: string, init?: RequestInit) {
+  const res = await fetch(path, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...init?.headers }
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
+const fmtTime = (ms?: number | null) =>
+  ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '—';
+
+export default function AdminCatalogPage() {
+  const [tab, setTab] = useState<Tab>('overview');
+  const [error, setError] = useState<string | null>(null);
+  const notify = (e: unknown) =>
+    setError(e instanceof Error ? e.message : String(e));
+
+  return (
+    <div className="p-4 max-w-6xl mx-auto">
+      <div className="flex items-center gap-2 mb-4">
+        <Database className="h-5 w-5" />
+        <h1 className="text-lg font-semibold">视频目录管理</h1>
+      </div>
+
+      <div className="flex flex-wrap gap-1 mb-4 border-b border-gray-200 dark:border-gray-800">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setTab(t.id)}
+            className={`px-3 py-2 text-sm rounded-t-md ${
+              tab === t.id
+                ? 'bg-white dark:bg-gray-900 font-semibold border border-b-0 border-gray-200 dark:border-gray-700'
+                : 'text-gray-500 hover:text-gray-900 dark:hover:text-gray-100'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div className="mb-3 p-2 text-sm rounded bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300 flex justify-between">
+          <span>{error}</span>
+          <button onClick={() => setError(null)} aria-label="关闭">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {tab === 'overview' && <OverviewTab onError={notify} />}
+      {tab === 'review' && <ReviewTab onError={notify} />}
+      {tab === 'profiles' && <ProfilesTab onError={notify} />}
+      {tab === 'sync' && <SyncTab onError={notify} />}
+      {tab === 'migrate' && <MigrateTab onError={notify} />}
+      {tab === 'audit' && <AuditTab onError={notify} />}
+    </div>
+  );
+}
+
+/* ---------------- 概览 ---------------- */
+
+function OverviewTab({ onError }: { onError: (e: unknown) => void }) {
+  const [stats, setStats] = useState<any>(null);
+
+  const load = useCallback(() => {
+    api('/api/catalog/stats').then(setStats).catch(onError);
+  }, []);
+  useEffect(() => load(), []);
+
+  if (!stats) return <p className="text-sm text-gray-500">加载中…</p>;
+  if (stats.enabled === false)
+    return (
+      <p className="text-sm text-amber-600">
+        目录功能未启用：{JSON.stringify(stats.config ?? {})}
+      </p>
+    );
+
+  const cards: Array<[string, string | number]> = [
+    ['档案 cluster', stats.profiles],
+    ['跨源成员', stats.members],
+    ['外部 ID', stats.externalIds],
+    ['别名', stats.aliases],
+    ['待审核', stats.pendingReviews],
+    ['归一化版本', stats.normVersion]
+  ];
+  const lc = stats.linksCache || {};
+
+  return (
+    <div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
+        {cards.map(([k, v]) => (
+          <div key={k} className="p-3 rounded-lg border border-gray-200 dark:border-gray-800">
+            <div className="text-xs text-gray-500">{k}</div>
+            <div className="text-xl font-semibold">{v}</div>
+          </div>
+        ))}
+      </div>
+
+      <h2 className="text-sm font-semibold mb-2 flex items-center gap-2">
+        直链缓存观测
+        <button onClick={load} className="p-1 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+      </h2>
+      <div className="text-sm p-3 rounded-lg border border-gray-200 dark:border-gray-800 space-y-1">
+        <div>缓存后端可达：{lc.cacheReachable ? '是' : '否'}</div>
+        <div>键数：{lc.keys ?? 0}{lc.truncated ? '（截断计数）' : ''}</div>
+        <div>估算占用：{(((lc.estimatedBytes ?? 0) / 1024 / 1024)).toFixed(2)} MB（单值上限 {((lc.maxValueBytes ?? 0) / 1024).toFixed(0)} KB，TTL {((lc.ttlSeconds ?? 0) / 86400).toFixed(1)} 天）</div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 待确认队列 ---------------- */
+
+function ReviewTab({ onError }: { onError: (e: unknown) => void }) {
+  const [status, setStatus] = useState('pending');
+  const [items, setItems] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+
+  const load = useCallback(() => {
+    api(`/api/catalog/review?status=${status}&limit=20`).then((d) => {
+      setItems(d.items || []);
+      setTotal(d.total || 0);
+    }).catch(onError);
+  }, [status]);
+  useEffect(() => load(), []);
+
+  const decide = (reviewId: string, decision: string) =>
+    api('/api/catalog/review', { method: 'POST', body: JSON.stringify({ reviewId, decision }) })
+      .then(load)
+      .catch(onError);
+
+  return (
+    <div>
+      <div className="flex items-center gap-2 mb-3">
+        <select
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+          className="text-sm p-1.5 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900"
+        >
+          <option value="pending">待处理</option>
+          <option value="approved">已批准</option>
+          <option value="rejected">已拒绝</option>
+        </select>
+        <span className="text-sm text-gray-500">共 {total} 条</span>
+        <button onClick={load} className="p-1.5 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
+          <RefreshCw className="h-4 w-4" />
+        </button>
+      </div>
+
+      {items.length === 0 && <p className="text-sm text-gray-500">队列为空</p>}
+      <div className="space-y-3">
+        {items.map((it) => (
+          <div key={it.review_id} className="p-3 rounded-lg border border-gray-200 dark:border-gray-800 text-sm">
+            <div className="mb-2 text-xs text-gray-500">
+              {it.kind} · 置信度 {Number(it.score).toFixed(2)} · {fmtTime(it.created_at)}
+            </div>
+            <div className="grid md:grid-cols-2 gap-3">
+              <ProfileCard p={it.left} label="保留（左）" />
+              <ProfileCard p={it.right} label="待并入（右）" />
+            </div>
+            <details className="mt-2 text-xs text-gray-500">
+              <summary>判重证据</summary>
+              <pre className="whitespace-pre-wrap mt-1">{it.evidence}</pre>
+            </details>
+            {it.status === 'pending' && (
+              <div className="mt-2 flex gap-2">
+                <button
+                  onClick={() => decide(it.review_id, 'approve')}
+                  className="px-2 py-1 text-xs rounded bg-emerald-600 text-white flex items-center gap-1"
+                >
+                  <Check className="h-3 w-3" />批准合并
+                </button>
+                <button
+                  onClick={() => decide(it.review_id, 'reject')}
+                  className="px-2 py-1 text-xs rounded bg-gray-200 dark:bg-gray-800 flex items-center gap-1"
+                >
+                  <X className="h-3 w-3" />拒绝
+                </button>
+                <button
+                  onClick={() => decide(it.review_id, 'keep_apart')}
+                  className="px-2 py-1 text-xs rounded bg-amber-500 text-white flex items-center gap-1"
+                >
+                  <Split className="h-3 w-3" />同名不同作品
+                </button>
+              </div>
+            )}
+            {it.status !== 'pending' && (
+              <div className="mt-1 text-xs">状态：{it.status}（{it.decided_by || '—'}）</div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ProfileCard({ p, label }: { p: any; label: string }) {
+  if (!p) return <div className="p-2 rounded bg-gray-50 dark:bg-gray-900 text-xs text-gray-500">{label}：不存在</div>;
+  return (
+    <div className="p-2 rounded bg-gray-50 dark:bg-gray-900">
+      <div className="text-xs text-gray-500 mb-1">{label}</div>
+      <div className="font-medium">{p.canonical_title}</div>
+      <div className="text-xs text-gray-500">
+        {p.year || '—'} 年 · {p.type_name || p.kind || '—'} · 成员 {p.member_count} · {p.cluster_id}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 档案检索 ---------------- */
+
+function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
+  const [q, setQ] = useState('');
+  const [hits, setHits] = useState<any[]>([]);
+  const [detail, setDetail] = useState<any | null>(null);
+  const [moveTarget, setMoveTarget] = useState('');
+
+  const search = () => {
+    if (!q.trim()) return;
+    api(`/api/catalog/search?q=${encodeURIComponent(q)}&mode=catalog&limit=30`)
+      .then((d) => {
+        setHits(d.results || []);
+        setDetail(null);
+      })
+      .catch(onError);
+  };
+
+  const openCluster = (clusterId: string) =>
+    api(`/api/catalog/cluster/${encodeURIComponent(clusterId)}`)
+      .then((d) => setDetail(d))
+      .catch(onError);
+
+  const moveMember = (sourceKey: string, vodId: string) => {
+    if (!moveTarget) return onError('请先在上方输入目标 cluster id');
+    api('/api/catalog/member/move', {
+      method: 'POST',
+      body: JSON.stringify({ sourceKey, vodId, toClusterId: moveTarget })
+    })
+      .then(() => openCluster(detail?.cluster?.cluster_id))
+      .catch(onError);
+  };
+
+  return (
+    <div>
+      <div className="flex gap-2 mb-3">
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && search()}
+          placeholder="按标题检索已入库档案"
+          className="flex-1 text-sm p-2 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900"
+        />
+        <button onClick={search} className="px-3 text-sm rounded bg-blue-600 text-white flex items-center gap-1">
+          <Search className="h-4 w-4" />检索
+        </button>
+      </div>
+
+      {hits.length > 0 && (
+        <div className="mb-4 space-y-2">
+          {hits.map((h) => (
+            <button
+              key={h.clusterId}
+              onClick={() => openCluster(h.clusterId)}
+              className="w-full text-left p-2 text-sm rounded border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900"
+            >
+              <span className="font-medium">{h.title}</span>{' '}
+              <span className="text-xs text-gray-500">
+                {h.year || ''} {h.typeName || ''} 成员 {h.memberCount} · {h.clusterId}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {detail?.found && (
+        <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-800 text-sm">
+          <div className="font-semibold mb-1">
+            {detail.cluster.canonical_title}
+            <span className="ml-2 text-xs text-gray-500">{detail.cluster.cluster_id}</span>
+          </div>
+          <div className="mb-2 text-xs text-gray-500">
+            {detail.cluster.year || ''} · {detail.cluster.type_name || detail.cluster.kind || ''} · 状态 {detail.cluster.state}
+          </div>
+          <div className="flex items-center gap-2 mb-2 text-xs">
+            <span>移动成员到目标 cluster：</span>
+            <input
+              value={moveTarget}
+              onChange={(e) => setMoveTarget(e.target.value)}
+              placeholder="pl_xxx"
+              className="p-1 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900"
+            />
+          </div>
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-left text-gray-500">
+                <th className="py-1">源</th><th>vod_id</th><th>原始标题</th><th>集数</th><th>状态</th><th>最后确认</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {detail.sources.map((m: any) => (
+                <tr key={`${m.sourceKey}-${m.vodId}`} className="border-t border-gray-100 dark:border-gray-800">
+                  <td className="py-1">{m.sourceKey}</td>
+                  <td>{m.vodId}</td>
+                  <td className="truncate max-w-[180px]">{m.title}</td>
+                  <td>{m.episodeCount}</td>
+                  <td>{m.state}</td>
+                  <td>{fmtTime(m.lastSeenAt)}</td>
+                  <td>
+                    <button
+                      onClick={() => moveMember(m.sourceKey, m.vodId)}
+                      className="px-1.5 py-0.5 rounded bg-gray-200 dark:bg-gray-800 flex items-center gap-1"
+                    >
+                      <ArrowRightLeft className="h-3 w-3" />移动
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- 同步控制 ---------------- */
+
+function SyncTab({ onError }: { onError: (e: unknown) => void }) {
+  const [status, setStatus] = useState<any>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+
+  const load = useCallback(() => {
+    api('/api/catalog/sync/status').then(setStatus).catch(onError);
+  }, []);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  const toggle = (key: string) =>
+    setSelected((s) => (s.includes(key) ? s.filter((k) => k !== key) : [...s, key]));
+
+  const start = () =>
+    api('/api/catalog/sync/start', {
+      method: 'POST',
+      body: JSON.stringify({ sources: selected.length ? selected : undefined })
+    }).then(load).catch((e) => {
+      if (String(e?.message) === 'already-running') return;
+      onError(e);
+    });
+  const stop = () => api('/api/catalog/sync/start', { method: 'DELETE' }).then(load).catch(onError);
+
+  if (!status) return <p className="text-sm text-gray-500">加载中…</p>;
+
+  const progressByKey = new Map<string, any>(
+    (status.progress || []).map((p: any) => [p.sourceKey, p] as [string, any])
+  );
+
+  return (
+    <div>
+      <div className="flex items-center gap-2 mb-3 text-sm">
+        <button onClick={start} disabled={status.running} className="px-3 py-1.5 rounded bg-emerald-600 text-white disabled:opacity-50 flex items-center gap-1">
+          <Play className="h-4 w-4" />{status.running ? '同步运行中' : '启动同步'}
+        </button>
+        <button onClick={stop} disabled={!status.running} className="px-3 py-1.5 rounded bg-gray-200 dark:bg-gray-800 disabled:opacity-50 flex items-center gap-1">
+          <Square className="h-4 w-4" />停止
+        </button>
+        <button onClick={load} className="p-1.5 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
+          <RefreshCw className="h-4 w-4" />
+        </button>
+        <span className="text-xs text-gray-500">勾选源则只同步所选；不勾选为全部（后台长跑，游标续跑）</span>
+      </div>
+
+      <div className="space-y-2">
+        {(status.sources || []).map((s: any) => {
+          const st = (status.states || []).find((x: any) => x.source_key === s.key);
+          const pr = progressByKey.get(s.key);
+          return (
+            <div key={s.key} className="p-3 rounded-lg border border-gray-200 dark:border-gray-800 text-sm">
+              <label className="flex items-center gap-2 font-medium">
+                <input type="checkbox" checked={selected.includes(s.key)} onChange={() => toggle(s.key)} />
+                {s.name}
+                <span className="text-xs text-gray-500">{s.key}</span>
+              </label>
+              <div className="mt-1 text-xs text-gray-500">
+                游标：类型 {st?.cursor_type || '全部'} 第 {st?.cursor_page ?? 0} 页 · 状态 {st?.last_status || '未开始'}
+                {pr?.pagecount ? ` / ${pr.pagecount} 页` : ''}
+                {pr?.ingested != null && pr.status === 'running' ? ` · 本轮已处理 ${pr.ingested} 条` : ''}
+                {st?.last_error ? <span className="text-red-500 block">错误：{st.last_error}</span> : null}
+                {st?.watermark_ms ? <span> · 水位 {fmtTime(st.watermark_ms)}</span> : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 记录迁移 ---------------- */
+
+function MigrateTab({ onError }: { onError: (e: unknown) => void }) {
+  const [report, setReport] = useState<any>(null);
+  const [running, setRunning] = useState(false);
+
+  const load = useCallback(() => {
+    api('/api/catalog/migrate-records').then(setReport).catch(onError);
+  }, []);
+  useEffect(() => load(), []);
+
+  const run = () => {
+    setRunning(true);
+    api('/api/catalog/migrate-records', { method: 'POST' })
+      .then((d) => setReport(d))
+      .catch(onError)
+      .finally(() => setRunning(false));
+  };
+
+  return (
+    <div className="text-sm">
+      <div className="flex items-center gap-2 mb-3">
+        <button onClick={run} disabled={running} className="px-3 py-1.5 rounded bg-blue-600 text-white disabled:opacity-50">
+          {running ? '迁移中…' : '运行迁移（幂等）'}
+        </button>
+        <button onClick={load} className="p-1.5 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
+          <RefreshCw className="h-4 w-4" />
+        </button>
+      </div>
+      {!report && <p className="text-gray-500">尚无迁移报告</p>}
+      {report && (
+        <div className="space-y-2">
+          <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-800 grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+            {['scanned', 'linked', 'created', 'unresolved', 'written'].map((k) => (
+              <div key={k}>
+                <div className="text-xs text-gray-500">{k}</div>
+                <div className="text-lg font-semibold">{report[k] ?? 0}</div>
+              </div>
+            ))}
+          </div>
+          {(report.perUser || []).map((u: any) => (
+            <div key={u.username} className="p-2 rounded border border-gray-200 dark:border-gray-800 text-xs">
+              {u.username}：扫描 {u.scanned} · 关联 {u.linked} · 新建 {u.created} · 未关联 {u.unresolved}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- 审计 ---------------- */
+
+function AuditTab({ onError }: { onError: (e: unknown) => void }) {
+  const [logs, setLogs] = useState<any[]>([]);
+
+  const load = useCallback(() => {
+    api('/api/catalog/merge/undo?limit=100').then((d) => setLogs(d.logs || [])).catch(onError);
+  }, []);
+  useEffect(() => load(), []);
+
+  const undo = (logId: string) =>
+    api('/api/catalog/merge/undo', { method: 'POST', body: JSON.stringify({ logId }) })
+      .then(load)
+      .catch(onError);
+
+  return (
+    <div className="text-sm">
+      <div className="mb-2 flex items-center gap-2">
+        <button onClick={load} className="p-1.5 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
+          <RefreshCw className="h-4 w-4" />
+        </button>
+        <span className="text-xs text-gray-500">合并 / 成员移动 / 撤销历史</span>
+      </div>
+      {logs.length === 0 && <p className="text-gray-500">暂无记录</p>}
+      <div className="space-y-2">
+        {logs.map((l) => (
+          <div key={l.log_id} className="p-2 rounded border border-gray-200 dark:border-gray-800 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-mono">{l.action}</span>
+              <span>{l.from_id}</span>
+              <span className="text-gray-400">→</span>
+              <span>{l.to_id}</span>
+              {l.score != null && <span className="text-gray-500">score {Number(l.score).toFixed(2)}</span>}
+              <span className="ml-auto text-gray-500">{fmtTime(l.created_at)} · {l.actor}</span>
+            </div>
+            {l.action === 'merge' && !l.undone && (
+              <button
+                onClick={() => undo(l.log_id)}
+                className="mt-1 px-2 py-0.5 rounded bg-gray-200 dark:bg-gray-800 flex items-center gap-1"
+              >
+                <Undo2 className="h-3 w-3" />撤销
+              </button>
+            )}
+            {l.undone ? <div className="mt-1 text-amber-600">已撤销</div> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

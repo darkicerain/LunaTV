@@ -1,6 +1,6 @@
 'use client';
 
-import { Home, LogOut, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
+import { Database, Home, LogOut, PanelLeftClose, PanelLeftOpen, Settings } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
@@ -10,6 +10,7 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 /** 后台导航项。后续新增 /admin/* 子页面时在此登记即可。 */
 const ADMIN_NAV: { href: string; label: string; icon: typeof Settings }[] = [
   { href: '/admin', label: '后台设置', icon: Settings },
+  { href: '/admin/catalog', label: '视频目录', icon: Database },
 ];
 
 export default function AdminShell({
@@ -82,7 +83,8 @@ export default function AdminShell({
           <ul className='space-y-1 px-1.5'>
             {ADMIN_NAV.map((item) => {
               const active =
-                pathname === item.href || pathname.startsWith(`${item.href}/`);
+                pathname === item.href ||
+                (item.href !== '/admin' && pathname.startsWith(`${item.href}/`));
               const Icon = item.icon;
               return (
                 <li key={item.href}>
