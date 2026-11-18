@@ -744,7 +744,7 @@ function HomeClient({ initialConfig }: {
           // 初始化Web Worker
           if (!workerRef.current && typeof window !== 'undefined' && window.Worker) {
             try {
-              workerRef.current = new Worker(new URL('../workers/releaseCalendar.worker.ts', import.meta.url));
+              workerRef.current = new Worker(new URL('../../workers/releaseCalendar.worker.ts', import.meta.url));
 
               workerRef.current.onmessage = (e: MessageEvent) => {
                 const { selectedItems, stats, error } = e.data;

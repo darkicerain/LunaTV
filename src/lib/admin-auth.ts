@@ -22,10 +22,13 @@ async function resolveRoleFromConfig(
   return null;
 }
 
-export async function getAdminRoleFromRequest(
-  request: NextRequest
+/**
+ * 从已解析的 cookie 认证信息判定后台角色。
+ * 供 API 路由（getAdminRoleFromRequest）与后台 layout（cookies()）共用。
+ */
+export async function getAdminRoleFromAuthInfo(
+  authInfo: ReturnType<typeof getAuthInfoFromCookie>
 ): Promise<AdminRole | null> {
-  const authInfo = getAuthInfoFromCookie(request);
   if (!authInfo) {
     return null;
   }
@@ -50,6 +53,12 @@ export async function getAdminRoleFromRequest(
 
   const config = await getConfig();
   return resolveRoleFromConfig(config, username);
+}
+
+export async function getAdminRoleFromRequest(
+  request: NextRequest
+): Promise<AdminRole | null> {
+  return getAdminRoleFromAuthInfo(getAuthInfoFromCookie(request));
 }
 
 export async function ensureAdmin(request: NextRequest): Promise<AdminRole> {

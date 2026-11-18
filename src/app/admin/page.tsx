@@ -75,7 +75,6 @@ import WatchRoomConfig from '@/components/WatchRoomConfig';
 import HomePageConfig from '@/components/HomePageConfig';
 import PerformanceMonitor from '@/components/admin/PerformanceMonitor';
 import InviteCodeManager from '@/components/InviteCodeManager';
-import PageLayout from '@/components/PageLayout';
 
 // 统一按钮样式系统
 const buttonStyles = {
@@ -8055,9 +8054,9 @@ function AdminPageClient() {
 
   if (loading) {
     return (
-      <PageLayout activePath='/admin'>
-        <div className='-mt-6 md:mt-0'>
-          <div className='max-w-[95%] mx-auto'>
+      <>
+        <div>
+          <div className='max-w-[1400px] mx-auto'>
             <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100 mb-8'>
               管理员设置
             </h1>
@@ -8073,7 +8072,7 @@ function AdminPageClient() {
             </div>
           </div>
         </div>
-      </PageLayout>
+      </>
     );
   }
 
@@ -8083,9 +8082,9 @@ function AdminPageClient() {
   }
 
   return (
-    <PageLayout activePath='/admin'>
-      <div className='-mt-6 md:mt-0'>
-        <div className='max-w-[95%] mx-auto pb-40 md:pb-safe-bottom'>
+    <>
+      <div>
+        <div className='max-w-[1400px] mx-auto pb-10'>
           {/* 标题 + 重置配置按钮 */}
           <div className='flex items-center gap-2 mb-8'>
             <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100'>
@@ -8648,7 +8647,7 @@ function AdminPageClient() {
         </div>,
         document.body
       )}
-    </PageLayout>
+    </>
   );
 }
 

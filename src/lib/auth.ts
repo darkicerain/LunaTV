@@ -106,6 +106,22 @@ export function getAuthInfoFromCookie(request: NextRequest): {
   }
 }
 
+/**
+ * 从 next/headers 的 cookieStore 读取认证信息（服务端 layout/RSC 使用）。
+ * 与 getAuthInfoFromCookie 解析同样的 cookie（user_auth，回退 auth）。
+ */
+export function getAuthInfoFromNextCookies(cookieStore: {
+  get: (name: string) => { value: string } | undefined;
+}): ReturnType<typeof getAuthInfoFromCookie> {
+  const cookie = cookieStore.get('user_auth') || cookieStore.get('auth');
+  if (!cookie) return null;
+  try {
+    return JSON.parse(decodeURIComponent(cookie.value));
+  } catch {
+    return null;
+  }
+}
+
 // 从cookie获取认证信息 (客户端使用)
 export function getAuthInfoFromBrowserCookie(): {
   password?: string;
