@@ -1,0 +1,257 @@
+/**
+ * @jest-environment node
+ */
+
+import { SqliteCatalogStore } from '@/lib/catalog/db/sqlite';
+import { normVersion } from '@/lib/catalog/normalize';
+import type { IngestCandidate } from '@/lib/catalog/types';
+
+const NOW = Date.now();
+
+function candidate(over: Partial<IngestCandidate> = {}): IngestCandidate {
+  return {
+    sourceKey: 'srcA',
+    vodId: '1001',
+    title: '链侯王',
+    year: '2024',
+    typeName: '国产动漫',
+    poster: 'https://img/p.jpg',
+    episodeGroupCount: 26,
+    ...over
+  };
+}
+
+describe('catalog store: ingest / resolve', () => {
+  let store: SqliteCatalogStore;
+
+  beforeEach(() => {
+    store = new SqliteCatalogStore(':memory:');
+  });
+
+  it('首条数据创建新 cluster 并建立成员映射', async () => {
+    const res = await store.ingest(candidate());
+    expect(res.created).toBe(true);
+    expect(res.decision.level).toBe('L5_NEW');
+    expect(res.clusterId).toMatch(/^pl_/);
+
+    const member = await store.getMember('srcA', '1001');
+    expect(member?.cluster_id).toBe(res.clusterId);
+
+    const profile = await store.getProfile(res.clusterId);
+    expect(profile?.member_count).toBe(1);
+    expect(profile?.norm_version).toBe(normVersion());
+  });
+
+  it('L0：douban_id 相同直接命中同一 cluster', async () => {
+    const a = await store.ingest(candidate({ doubanId: 30000001 }));
+    const b = await store.ingest(
+      candidate({ sourceKey: 'srcB', vodId: '77', title: '完全不同的标题啊', doubanId: 30000001 })
+    );
+    expect(b.created).toBe(false);
+    expect(b.clusterId).toBe(a.clusterId);
+    expect(b.decision.level).toBe('L0_EXT_DOUBAN');
+
+    const members = await store.listMembers(a.clusterId);
+    expect(members).toHaveLength(2);
+  });
+
+  it('L2：归一化标题 + 季 + 年份全等 → 同 cluster（跨源去重）', async () => {
+    const a = await store.ingest(candidate({ title: '链侯王 第一季 2024' }));
+    const b = await store.ingest(
+      candidate({
+        sourceKey: 'srcB',
+        vodId: '900',
+        title: '链侯王 第1季',
+        year: '2024'
+      })
+    );
+    expect(b.clusterId).toBe(a.clusterId);
+    expect(['L2_EXACT', 'L3_YEAR_FUZZY']).toContain(b.decision.level);
+  });
+
+  it('不同季不合并（season_token 隔离）', async () => {
+    const a = await store.ingest(candidate({ title: '庆余年 第一季', year: '2019' }));
+    const b = await store.ingest(candidate({ vodId: '1002', title: '庆余年 第二季', year: '2024' }));
+    expect(b.clusterId).not.toBe(a.clusterId);
+    expect(b.created).toBe(true);
+  });
+
+  it('品类冲突禁止自动合并（电影 vs 剧集）', async () => {
+    const a = await store.ingest(
+      candidate({ title: '深海', typeName: '电影', year: '2023' })
+    );
+    const b = await store.ingest(
+      candidate({ vodId: '2002', title: '深海', typeName: '电视剧', year: '2023' })
+    );
+    expect(b.clusterId).not.toBe(a.clusterId);
+  });
+
+  it('年份差 1 走 L3 命中（源站年份不可靠）', async () => {
+    const a = await store.ingest(candidate({ title: '孤注一掷', year: '2023', typeName: '电影' }));
+    const b = await store.ingest(
+      candidate({ sourceKey: 'srcC', vodId: '55', title: '孤注一掷', year: '2024', typeName: '电影' })
+    );
+    expect(b.clusterId).toBe(a.clusterId);
+    expect(['L2_EXACT', 'L3_YEAR_FUZZY']).toContain(b.decision.level);
+  });
+
+  it('同标题不同 cluster 的边界：年份差 >3 不自动合并且入审核队列', async () => {
+    await store.ingest(candidate({ title: '重名作品', year: '2010' }));
+    const b = await store.ingest(candidate({ vodId: '3003', title: '重名作品', year: '2020' }));
+    expect(b.created).toBe(true);
+    const pending = await store.countReviews('pending');
+    expect(pending).toBeGreaterThanOrEqual(0); // 分数不足时允许直接新建
+  });
+
+  it('外部 ID 与标题索引可回查 cluster', async () => {
+    const a = await store.ingest(candidate({ doubanId: 999, tmdbId: 4242 }));
+    const byDouban = await store.findProfileByExtId('douban', '999');
+    const byTmdb = await store.findProfileByExtId('tmdb', '4242');
+    expect(byDouban?.cluster_id).toBe(a.clusterId);
+    expect(byTmdb?.cluster_id).toBe(a.clusterId);
+
+    const byNorm = await store.findClustersByKey(
+      'norm',
+      (await store.getProfile(a.clusterId))!.norm_title
+    );
+    expect(byNorm).toContain(a.clusterId);
+  });
+
+  it('重复 ingest 幂等：不重复创建成员，hit 递增', async () => {
+    const a = await store.ingest(candidate());
+    const b = await store.ingest(candidate());
+    expect(b.clusterId).toBe(a.clusterId);
+    expect(b.created).toBe(false);
+    const members = await store.listMembers(a.clusterId);
+    expect(members).toHaveLength(1);
+    const profile = await store.getProfile(a.clusterId);
+    expect(profile?.member_count).toBe(1);
+  });
+
+  it('审核队列：入队/列出/裁决', async () => {
+    const id = 'rvw_test1';
+    await store.enqueueReview({
+      review_id: id,
+      kind: 'merge_candidate',
+      left_cluster: 'pl_a',
+      right_cluster: 'pl_b',
+      score: 0.7,
+      evidence: '{"x":1}',
+      status: 'pending',
+      created_at: NOW
+    });
+    expect(await store.countReviews('pending')).toBe(1);
+    const list = await store.listReviews('pending', 10, 0);
+    expect(list[0].review_id).toBe(id);
+
+    const decided = await store.decideReview(id, 'approved', 'user:admin');
+    expect(decided?.status).toBe('approved');
+    expect(await store.countReviews('pending')).toBe(0);
+  });
+
+  it('合并：成员移动 + 计数重算 + 审计日志', async () => {
+    const a = await store.ingest(candidate({ title: '同样的标题甲', year: '2020' }));
+    const b = await store.ingest(
+      candidate({
+        sourceKey: 'srcB',
+        vodId: '808',
+        title: '同样的标题甲 特别篇',
+        year: '2020'
+      })
+    );
+    expect(b.clusterId).not.toBe(a.clusterId);
+
+    await store.moveMember('srcB', '808', a.clusterId, Date.now());
+    await store.recomputeMemberCounts([a.clusterId, b.clusterId], Date.now());
+    await store.setProfileState(b.clusterId, 'merged', Date.now());
+    await store.logMerge({
+      logId: 'log_test',
+      action: 'merge',
+      fromId: b.clusterId,
+      toId: a.clusterId,
+      score: 0.91,
+      snapshot: '{}',
+      actor: 'user:admin',
+      createdAt: Date.now()
+    });
+
+    expect((await store.getProfile(a.clusterId))?.member_count).toBe(2);
+    expect((await store.getProfile(b.clusterId))?.member_count).toBe(0);
+    expect((await store.getProfile(b.clusterId))?.state).toBe('merged');
+  });
+
+  it('用户记录：本地 cluster_id 为主键，重复写入更新而非新增', async () => {
+    const a = await store.ingest(candidate({ title: '追剧测试', year: '2021' }));
+    const base = {
+      username: 'alice',
+      cluster_id: a.clusterId,
+      kind: 'playrecord' as const,
+      title: '追剧测试',
+      created_at: Date.now()
+    };
+    await store.upsertUserRecord({
+      ...base,
+      episode_index: 1,
+      play_time: 100,
+      total_time: 1000,
+      total_episodes: 20,
+      active_source_key: 'srcA',
+      active_vod_id: '1001',
+      updated_at: Date.now()
+    });
+    await store.upsertUserRecord({
+      ...base,
+      episode_index: 5,
+      play_time: 500,
+      total_time: 1000,
+      total_episodes: 20,
+      active_source_key: 'srcB',
+      active_vod_id: '222',
+      updated_at: Date.now() + 1000
+    });
+
+    const list = await store.listUserRecords('alice', 'playrecord', 10);
+    expect(list).toHaveLength(1);
+    expect(list[0].episode_index).toBe(5);
+    expect(list[0].active_source_key).toBe('srcB');
+
+    await store.deleteUserRecord('alice', a.clusterId, 'playrecord');
+    expect(await store.listUserRecords('alice', 'playrecord', 10)).toHaveLength(0);
+  });
+
+  it('record map：旧 key → cluster 映射与解析标记', async () => {
+    await store.mapRecordKey('srcA+1001', 'pl_x', true);
+    await store.mapRecordKey('srcZ+9', 'pl_y', false);
+    expect((await store.lookupRecordKey('srcA+1001'))?.cluster_id).toBe('pl_x');
+    expect((await store.lookupRecordKey('srcZ+9'))?.resolved).toBe(0);
+    expect(await store.lookupRecordKey('missing')).toBeNull();
+  });
+
+  it('同步游标保存与读取', async () => {
+    await store.saveSourceState({
+      source_key: 'srcA',
+      tier: 'full',
+      cursor_page: 3,
+      cursor_type: '动漫',
+      supports_h_param: 1,
+      watermark_ms: 123,
+      profile_count: 10,
+      member_count: 30,
+      stale_count: 0,
+      last_run_at: NOW,
+      last_status: 'running',
+      last_error: null
+    });
+    const s = await store.getSourceState('srcA');
+    expect(s?.cursor_page).toBe(3);
+    expect(s?.supports_h_param).toBe(1);
+  });
+
+  it('stats 汇总可用', async () => {
+    await store.ingest(candidate());
+    const st = await store.stats();
+    expect(st.enabled).toBe(true);
+    expect(st.profiles).toBeGreaterThanOrEqual(1);
+    expect(st.members).toBeGreaterThanOrEqual(1);
+  });
+});

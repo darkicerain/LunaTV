@@ -23,6 +23,8 @@ const customJestConfig = {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^~/(.*)$': '<rootDir>/public/$1',
     '^.+\\.(svg)$': '<rootDir>/src/__mocks__/svg.tsx',
+    // switch-chinese 是 ESM-only（exports.import），Jest CJS 环境无法解析，改用本地 mock
+    '^switch-chinese$': '<rootDir>/src/__mocks__/switch-chinese.ts',
   },
 };
 

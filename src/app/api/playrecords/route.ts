@@ -3,9 +3,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { ingestRecordBypass } from '@/lib/catalog/ingest';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
-import { recordRequest, getDbQueryCount, resetDbQueryCount } from '@/lib/performance-monitor';
+import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
 import { PlayRecord } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -291,6 +292,18 @@ export async function POST(request: NextRequest) {
     } as PlayRecord;
 
     await db.savePlayRecord(authInfo.username, source, id, finalRecord);
+
+    // 目录关联预热（fire-and-forget，不影响播放记录主流程）
+    void ingestRecordBypass({
+      sourceKey: source,
+      vodId: id,
+      title: finalRecord.title,
+      year: finalRecord.year,
+      cover: finalRecord.cover,
+      remarks: finalRecord.remarks,
+      doubanId: finalRecord.douban_id,
+      type: finalRecord.type
+    });
 
     // 更新播放统计（如果存储类型支持）
     if (db.isStatsSupported()) {

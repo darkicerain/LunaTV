@@ -1,0 +1,969 @@
+ 
+
+/**
+ * Catalog 元数据的 SQLite 实现。
+ * 延用 src/lib/sqlite.db.ts 的既有模式：延迟 require('node:sqlite')、
+ * 构建阶段使用 :memory:、WAL、进程退出时关闭连接。
+ */
+
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+import { CATALOG_DDL_SQLITE } from './ddl.sqlite';
+import type { CandidateQuery, IMCatalogStoreApi } from './index';
+import { normalizeTitle,normVersion } from '../normalize';
+import type {
+  CatalogExternalId,
+  CatalogMember,
+  CatalogProfile,
+  CatalogReviewItem,
+  CatalogSourceState,
+  CatalogStats,
+  IngestCandidate,
+  IngestResult,
+  NormalizedTitle,
+  ResolveDecision,
+  UserMediaRecord
+} from '../types';
+
+interface DatabaseSyncLike {
+  prepare(sql: string): {
+    run(...params: any[]): any;
+    get(...params: any[]): any;
+    all(...params: any[]): any[];
+  };
+  exec(sql: string): void;
+}
+
+const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+/** 36 进制小写字母+数字的短 ID（避免 nanoid 的 ESM-only 问题） */
+function nanoid(len = 12): string {
+  const bytes = randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) out += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
+  return out;
+}
+
+function newId(prefix: string): string {
+  return `${prefix}_${nanoid()}`;
+}
+
+/** L2-L5 判定的最小置信阈值（CATALOG_DESIGN.md §4） */
+const AUTO_MERGE_SCORE = 0.88;
+const REVIEW_SCORE_FLOOR = 0.62;
+
+export class SqliteCatalogStore implements IMCatalogStoreApi {
+  readonly dialect = 'sqlite';
+
+  private db: DatabaseSyncLike;
+  private dbPath: string;
+
+  constructor(dbPath: string) {
+    // node:sqlite 延迟到运行时加载：
+    // 1) 避免 EdgeOne Pages(Node20) 在模块加载期崩溃（沿用 sqlite.db.ts 的思路）；
+    // 2) 用 createRequire 生成的 require 绕过 Turbopack 的静态分析——
+    //    直接 require('node:sqlite') 会被编译成无法在 dev 运行时解析的外部引用。
+    const runtimeRequire = createRequire(path.resolve(process.cwd(), 'noop.js'));
+    const { DatabaseSync } = runtimeRequire('node:sqlite') as {
+      DatabaseSync: new (p: string) => DatabaseSyncLike;
+    };
+
+    const isBuild = process.env.IS_BUILD_PHASE === 'true';
+    if (isBuild) {
+      this.db = new DatabaseSync(':memory:');
+      this.dbPath = ':memory:';
+      this.initTables();
+      return;
+    }
+
+    const dbDir = path.dirname(dbPath);
+    if (!fs.existsSync(dbDir)) fs.mkdirSync(dbDir, { recursive: true });
+    this.db = new DatabaseSync(dbPath);
+    this.dbPath = dbPath;
+    this.db.exec('PRAGMA journal_mode = WAL');
+    this.db.exec('PRAGMA foreign_keys = ON');
+    this.initTables();
+
+    // 多实例（测试/多库）场景先抬高上限，避免 MaxListeners 警告
+    if (typeof process.setMaxListeners === 'function') {
+      process.setMaxListeners(process.getMaxListeners() + 1);
+    }
+    process.once('exit', () => {
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      } catch {
+        /* 退出阶段的 checkpoint 失败可忽略 */
+      }
+    });
+  }
+
+  private initTables(): void {
+    for (const stmt of CATALOG_DDL_SQLITE) this.db.exec(stmt);
+    const now = Date.now();
+    this.setMeta('schema_version', '1');
+    this.setMeta('norm_version', String(normVersion()));
+    this.setMeta('built_at', String(now));
+  }
+
+  /* ---------------- 档案 / 成员 ---------------- */
+
+  async getProfile(clusterId: string): Promise<CatalogProfile | null> {
+    const row = this.db
+      .prepare('SELECT * FROM catalog_profiles WHERE cluster_id = ?')
+      .get(clusterId);
+    return (row as CatalogProfile) ?? null;
+  }
+
+  async findProfileByExtId(type: string, value: string): Promise<CatalogProfile | null> {
+    const row = this.db
+      .prepare(
+        `SELECT p.* FROM catalog_profiles p
+         JOIN catalog_external_ids e ON e.cluster_id = p.cluster_id
+         WHERE e.id_type = ? AND e.id_value = ? AND p.state = 'active'
+         LIMIT 1`
+      )
+      .get(type, value);
+    return (row as CatalogProfile) ?? null;
+  }
+
+  async findCandidates(q: CandidateQuery): Promise<CatalogProfile[]> {
+    const limit = q.limit ?? 20;
+    const ids = new Set<string>();
+
+    const collect = (sql: string, ...params: any[]) => {
+      for (const r of this.db.prepare(sql).all(...params)) {
+        ids.add((r as { cluster_id: string }).cluster_id);
+        if (ids.size >= limit * 3) break;
+      }
+    };
+
+    if (q.normTitle) {
+      collect(
+        "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'norm' AND key_value = ?",
+        q.normTitle
+      );
+    }
+    if (q.alias) {
+      collect(
+        "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'alias' AND key_value = ?",
+        q.alias
+      );
+    }
+    if (q.prefix3) {
+      collect(
+        "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'prefix3' AND key_value = ?",
+        q.prefix3
+      );
+    }
+
+    const list = [...ids].slice(0, limit);
+    if (list.length === 0) return [];
+    const placeholders = list.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM catalog_profiles WHERE state = 'active' AND cluster_id IN (${placeholders})`
+      )
+      .all(...list);
+    const profiles = rows as CatalogProfile[];
+    if (!q.seasonToken) return profiles;
+    // 季标记明确时优先返回同季/无标记的档案
+    return profiles.filter(
+      (p) => !p.season_token || p.season_token === q.seasonToken
+    );
+  }
+
+  async upsertProfile(p: CatalogProfile): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO catalog_profiles (
+          cluster_id, canonical_title, norm_title, season_token, year, kind, type_name,
+          poster, episode_count_max, primary_ext_type, primary_ext_id, member_count,
+          hit_count, norm_version, state, created_at, updated_at, last_confirmed_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(cluster_id) DO UPDATE SET
+          canonical_title = excluded.canonical_title,
+          norm_title = excluded.norm_title,
+          season_token = excluded.season_token,
+          year = excluded.year,
+          kind = excluded.kind,
+          type_name = COALESCE(excluded.type_name, catalog_profiles.type_name),
+          poster = COALESCE(excluded.poster, catalog_profiles.poster),
+          episode_count_max = MAX(excluded.episode_count_max, catalog_profiles.episode_count_max),
+          primary_ext_type = COALESCE(excluded.primary_ext_type, catalog_profiles.primary_ext_type),
+          primary_ext_id = COALESCE(excluded.primary_ext_id, catalog_profiles.primary_ext_id),
+          norm_version = excluded.norm_version,
+          state = excluded.state,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        p.cluster_id,
+        p.canonical_title,
+        p.norm_title,
+        p.season_token ?? '',
+        p.year ?? 0,
+        p.kind ?? '',
+        p.type_name ?? null,
+        p.poster ?? null,
+        p.episode_count_max ?? 0,
+        p.primary_ext_type ?? null,
+        p.primary_ext_id ?? null,
+        p.member_count ?? 0,
+        p.hit_count ?? 0,
+        p.norm_version ?? normVersion(),
+        p.state ?? 'active',
+        p.created_at,
+        p.updated_at,
+        p.last_confirmed_at ?? 0
+      );
+  }
+
+  async incrementProfileHit(clusterId: string, ts: number): Promise<void> {
+    this.db
+      .prepare(
+        'UPDATE catalog_profiles SET hit_count = hit_count + 1, updated_at = ? WHERE cluster_id = ?'
+      )
+      .run(ts, clusterId);
+  }
+
+  async updateProfileStats(clusterId: string, ts: number): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE catalog_profiles SET
+          member_count = (SELECT COUNT(*) FROM catalog_members WHERE cluster_id = ? AND state = 'active'),
+          episode_count_max = (SELECT IFNULL(MAX(episode_group_cnt), 0) FROM catalog_members WHERE cluster_id = ?),
+          updated_at = ?
+         WHERE cluster_id = ?`
+      )
+      .run(clusterId, clusterId, ts, clusterId);
+  }
+
+  async getMember(sourceKey: string, vodId: string): Promise<CatalogMember | null> {
+    const row = this.db
+      .prepare('SELECT * FROM catalog_members WHERE source_key = ? AND vod_id = ?')
+      .get(sourceKey, vodId);
+    return (row as CatalogMember) ?? null;
+  }
+
+  async listMembers(clusterId: string): Promise<CatalogMember[]> {
+    return this.db
+      .prepare('SELECT * FROM catalog_members WHERE cluster_id = ?')
+      .all(clusterId) as CatalogMember[];
+  }
+
+  async upsertMember(m: CatalogMember): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO catalog_members (
+          source_key, vod_id, cluster_id, raw_title, raw_year, remarks, episode_group_cnt,
+          has_ext_id, first_seen_at, last_seen_at, hit_count, miss_streak, state
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(source_key, vod_id) DO UPDATE SET
+          cluster_id = excluded.cluster_id,
+          raw_title = excluded.raw_title,
+          raw_year = excluded.raw_year,
+          remarks = COALESCE(excluded.remarks, catalog_members.remarks),
+          episode_group_cnt = excluded.episode_group_cnt,
+          has_ext_id = excluded.has_ext_id,
+          last_seen_at = excluded.last_seen_at,
+          hit_count = catalog_members.hit_count + 1,
+          miss_streak = 0,
+          state = 'active'`
+      )
+      .run(
+        m.source_key,
+        m.vod_id,
+        m.cluster_id,
+        m.raw_title,
+        m.raw_year ?? 0,
+        m.remarks ?? null,
+        m.episode_group_cnt ?? 0,
+        m.has_ext_id ?? 0,
+        m.first_seen_at,
+        m.last_seen_at,
+        m.hit_count ?? 0,
+        m.miss_streak ?? 0,
+        m.state ?? 'active'
+      );
+  }
+
+  /* ---------------- 外部 ID / 别名 / 标题索引 ---------------- */
+
+  async getExtId(type: string, value: string): Promise<CatalogExternalId | null> {
+    const row = this.db
+      .prepare('SELECT * FROM catalog_external_ids WHERE id_type = ? AND id_value = ?')
+      .get(type, value);
+    return (row as CatalogExternalId) ?? null;
+  }
+
+  async addExtId(e: CatalogExternalId): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO catalog_external_ids (id_type, id_value, cluster_id, source_key, created_at)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(id_type, id_value) DO UPDATE SET cluster_id = excluded.cluster_id`
+      )
+      .run(e.id_type, e.id_value, e.cluster_id, e.source_key ?? null, e.created_at);
+  }
+
+  async addAlias(aliasNorm: string, clusterId: string, aliasType: string): Promise<void> {
+    if (!aliasNorm) return;
+    this.db
+      .prepare(
+        `INSERT INTO catalog_aliases (alias_norm, cluster_id, alias_type, created_at)
+         VALUES (?,?,?,?) ON CONFLICT(alias_norm, cluster_id) DO NOTHING`
+      )
+      .run(aliasNorm, clusterId, aliasType, Date.now());
+    await this.addTitleIndex('alias', aliasNorm, clusterId);
+  }
+
+  async findClustersByAlias(aliasNorm: string): Promise<string[]> {
+    return (
+      this.db
+        .prepare(
+          "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'alias' AND key_value = ?"
+        )
+        .all(aliasNorm) as Array<{ cluster_id: string }>
+    ).map((r) => r.cluster_id);
+  }
+
+  async addTitleIndex(keyType: string, keyValue: string, clusterId: string): Promise<void> {
+    if (!keyValue) return;
+    this.db
+      .prepare(
+        `INSERT INTO catalog_title_index (key_type, key_value, cluster_id)
+         VALUES (?,?,?) ON CONFLICT(key_type, key_value, cluster_id) DO NOTHING`
+      )
+      .run(keyType, keyValue, clusterId);
+  }
+
+  async findClustersByKey(keyType: string, keyValue: string): Promise<string[]> {
+    return (
+      this.db
+        .prepare('SELECT cluster_id FROM catalog_title_index WHERE key_type = ? AND key_value = ?')
+        .all(keyType, keyValue) as Array<{ cluster_id: string }>
+    ).map((r) => r.cluster_id);
+  }
+
+  /* ---------------- 判重 / 沉淀（§4 L0-L5） ---------------- */
+
+  private extIdsOf(c: IngestCandidate): Array<{ type: string; value: string }> {
+    const out: Array<{ type: string; value: string }> = [];
+    const valid = (v: unknown): string | null => {
+      if (v === undefined || v === null) return null;
+      const s = `${v}`.trim();
+      if (!s || s === '0' || !/^[\w.-]+$/.test(s)) return null;
+      return s;
+    };
+    const douban = valid(c.doubanId);
+    if (douban) out.push({ type: 'douban', value: douban });
+    const tmdb = valid(c.tmdbId);
+    if (tmdb) out.push({ type: 'tmdb', value: tmdb });
+    return out;
+  }
+
+  private scoreCandidate(c: IngestCandidate, norm: NormalizedTitle, p: CatalogProfile): number {
+    let score = 0;
+    const evidence: string[] = [];
+
+    if (p.norm_title === norm.normTitle) {
+      score += 0.55;
+      evidence.push('normTitle');
+    } else return 0;
+
+    if ((p.season_token || '') === norm.seasonToken) {
+      score += 0.15;
+      evidence.push('seasonToken');
+    } else if (p.season_token && norm.seasonToken) {
+      return 0; // 季标记冲突
+    }
+
+    if (norm.year && p.year) {
+      const diff = Math.abs(norm.year - p.year);
+      if (diff === 0) {
+        score += 0.2;
+        evidence.push('year');
+      } else if (diff === 1) {
+        score += 0.08;
+        evidence.push('year±1');
+      }
+    } else {
+      score += 0.1; // 年份缺失只给少量分
+      evidence.push('year-missing');
+    }
+
+    if (p.kind && norm.kindHint && p.kind === norm.kindHint) {
+      score += 0.1;
+      evidence.push('kind');
+    }
+
+    return Math.min(score, 1);
+  }
+
+  private levelForScore(score: number): ResolveDecision['level'] {
+    if (score >= AUTO_MERGE_SCORE) return 'L4_SCORED';
+    return 'L5_NEW';
+  }
+
+  async resolve(c: IngestCandidate): Promise<ResolveDecision> {
+    const now = Date.now();
+
+    // L0 / L1：外部 ID
+    for (const ext of this.extIdsOf(c)) {
+      const byExt = await this.findProfileByExtId(ext.type, ext.value);
+      if (byExt) {
+        return {
+          level: ext.type === 'douban' ? 'L0_EXT_DOUBAN' : 'L1_EXT_OTHER',
+          clusterId: byExt.cluster_id,
+          score: 1,
+          matchedOn: `${ext.type}:${ext.value}`,
+          needsReview: false
+        };
+      }
+    }
+
+    const norm = normalizeTitle(c.title, c.year);
+    if (!norm.ok) {
+      return {
+        level: 'L5_NEW',
+        clusterId: '',
+        score: 0,
+        matchedOn: 'invalid-title',
+        needsReview: false
+      };
+    }
+
+    // L2：normTitle + seasonToken + year + kind 全等
+    const exact = this.db
+      .prepare(
+        `SELECT * FROM catalog_profiles
+         WHERE state = 'active' AND norm_title = ? AND season_token = ? AND year = ?
+         LIMIT 5`
+      )
+      .all(norm.normTitle, norm.seasonToken, norm.year) as CatalogProfile[];
+    for (const p of exact) {
+      if (this.kindConflict(c, p)) continue;
+      return {
+        level: 'L2_EXACT',
+        clusterId: p.cluster_id,
+        score: 1,
+        matchedOn: 'normTitle+seasonToken+year',
+        needsReview: false
+      };
+    }
+
+    // L3：年份缺失或相差 1 年
+    const fuzzy = await this.findCandidates({
+      normTitle: norm.normTitle,
+      alias: norm.aliases[0],
+      prefix3: norm.prefix3,
+      seasonToken: norm.seasonToken,
+      limit: 20
+    });
+    for (const p of fuzzy) {
+      if (p.norm_title !== norm.normTitle) continue;
+      if (this.kindConflict(c, p)) continue;
+      if (this.seasonConflict(p.season_token, norm.seasonToken)) continue;
+      const yearDiff = !p.year || !norm.year ? 0 : Math.abs(p.year - norm.year);
+      if (yearDiff > 1) continue;
+      return {
+        level: 'L3_YEAR_FUZZY',
+        clusterId: p.cluster_id,
+        score: 0.9,
+        matchedOn: `normTitle+yearDiff${yearDiff}`,
+        needsReview: false
+      };
+    }
+
+    // L4：打分
+    let best: { p: CatalogProfile; score: number } | null = null;
+    for (const p of fuzzy) {
+      if (this.kindConflict(c, p)) continue;
+      if (this.episodeConflict(p, c)) continue;
+      if (p.year && norm.year && Math.abs(p.year - norm.year) > 3) continue;
+      const s = this.scoreCandidate(c, { ...norm, kindHint: this.kindHint(c) } as NormalizedTitle, p);
+      if (!best || s > best.score) best = { p, score: s };
+    }
+    if (best && best.score >= AUTO_MERGE_SCORE) {
+      return {
+        level: this.levelForScore(best.score),
+        clusterId: best.p.cluster_id,
+        score: best.score,
+        matchedOn: 'scored',
+        needsReview: false
+      };
+    }
+    if (best && best.score >= REVIEW_SCORE_FLOOR) {
+      const reviewId = newId('rvw');
+      this.enqueueReview({
+        review_id: reviewId,
+        kind: 'merge_candidate',
+        left_cluster: best.p.cluster_id,
+        right_cluster: null,
+        score: best.score,
+        evidence: JSON.stringify({
+          incoming: {
+            source_key: c.sourceKey,
+            vod_id: c.vodId,
+            title: c.title,
+            year: norm.year,
+            norm_title: norm.normTitle,
+            season_token: norm.seasonToken
+          },
+          existing: {
+            cluster_id: best.p.cluster_id,
+            title: best.p.canonical_title,
+            year: best.p.year,
+            norm_title: best.p.norm_title,
+            season_token: best.p.season_token
+          },
+          score: best.score
+        }),
+        status: 'pending',
+        created_at: now
+      });
+      // 仍先建新档案，人工审核通过后再由 merge 流程合并
+      return {
+        level: 'L5_NEW',
+        clusterId: '',
+        score: best.score,
+        matchedOn: 'scored-review-queued',
+        needsReview: true,
+        reviewId
+      };
+    }
+
+    return {
+      level: 'L5_NEW',
+      clusterId: '',
+      score: 0,
+      matchedOn: 'no-match',
+      needsReview: false
+    };
+  }
+
+  private kindHint(c: IngestCandidate): string {
+    const t = `${c.typeName ?? ''}`.toLowerCase();
+    if (t.includes('电影')) return 'movie';
+    if (t.includes('动漫') || t.includes('动画') || t.includes('番剧')) return 'anime';
+    if (t.includes('综艺')) return 'doc';
+    if (t.includes('纪录')) return 'doc';
+    if (t.includes('短剧')) return 'short';
+    if (t.includes('电视') || t.includes('剧集')) return 'tv';
+    return '';
+  }
+
+  private kindConflict(c: IngestCandidate, p: CatalogProfile): boolean {
+    const hint = this.kindHint(c);
+    return !!hint && !!p.kind && hint !== p.kind;
+  }
+
+  private seasonConflict(a?: string | null, b?: string | null): boolean {
+    return !!a && !!b && a !== b;
+  }
+
+  private episodeConflict(p: CatalogProfile, c: IngestCandidate): boolean {
+    const a = p.episode_count_max || 0;
+    const b = c.episodeGroupCount || 0;
+    if (!a || !b) return false;
+    return Math.max(a, b) / Math.min(a, b) > 2;
+  }
+
+  async ingest(c: IngestCandidate): Promise<IngestResult> {
+    const now = Date.now();
+    const decision = await this.resolve(c);
+    const norm = normalizeTitle(c.title, c.year);
+
+    let clusterId = decision.clusterId;
+    let created = false;
+
+    if (!clusterId) {
+      if (!norm.ok) {
+        return {
+          clusterId: '',
+          decision: { ...decision, level: 'L5_NEW' },
+          created: false
+        };
+      }
+      clusterId = newId('pl');
+      created = true;
+      await this.upsertProfile({
+        cluster_id: clusterId,
+        canonical_title: c.title,
+        norm_title: norm.normTitle,
+        season_token: norm.seasonToken,
+        year: norm.year,
+        kind: this.kindHint(c),
+        type_name: c.typeName ?? null,
+        poster: c.poster ?? null,
+        episode_count_max: c.episodeGroupCount ?? 0,
+        primary_ext_type: null,
+        primary_ext_id: null,
+        member_count: 0,
+        hit_count: 0,
+        norm_version: normVersion(),
+        state: 'active',
+        created_at: now,
+        updated_at: now,
+        last_confirmed_at: 0
+      });
+      await this.addTitleIndex('norm', norm.normTitle, clusterId);
+      await this.addTitleIndex('prefix3', norm.prefix3, clusterId);
+      for (const a of norm.aliases) await this.addAlias(a, clusterId, 'digit');
+    }
+
+    await this.upsertMember({
+      source_key: c.sourceKey,
+      vod_id: c.vodId,
+      cluster_id: clusterId,
+      raw_title: c.title,
+      raw_year: norm.year,
+      remarks: c.remarks ?? null,
+      episode_group_cnt: c.episodeGroupCount ?? 0,
+      has_ext_id: this.extIdsOf(c).length > 0 ? 1 : 0,
+      first_seen_at: now,
+      last_seen_at: now,
+      hit_count: 0,
+      miss_streak: 0,
+      state: 'active'
+    });
+
+    for (const ext of this.extIdsOf(c)) {
+      await this.addExtId({
+        id_type: ext.type as CatalogExternalId['id_type'],
+        id_value: ext.value,
+        cluster_id: clusterId,
+        source_key: c.sourceKey,
+        created_at: now
+      });
+      this.db
+        .prepare(
+          'UPDATE catalog_profiles SET primary_ext_type = ?, primary_ext_id = ? WHERE cluster_id = ? AND primary_ext_id IS NULL'
+        )
+        .run(ext.type, ext.value, clusterId);
+    }
+
+    if (created) {
+      await this.updateProfileStats(clusterId, now);
+    } else {
+      await this.incrementProfileHit(clusterId, now);
+      await this.updateProfileStats(clusterId, now);
+    }
+
+    return { clusterId, decision: { ...decision, clusterId }, created };
+  }
+
+  /* ---------------- 档案状态变更 ---------------- */
+
+  async setProfileState(clusterId: string, state: string, ts: number): Promise<void> {
+    this.db
+      .prepare('UPDATE catalog_profiles SET state = ?, updated_at = ? WHERE cluster_id = ?')
+      .run(state, ts, clusterId);
+  }
+
+  async moveMember(
+    sourceKey: string,
+    vodId: string,
+    toClusterId: string,
+    ts: number
+  ): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE catalog_members SET cluster_id = ?, last_seen_at = ?, state = 'active', miss_streak = 0
+         WHERE source_key = ? AND vod_id = ?`
+      )
+      .run(toClusterId, ts, sourceKey, vodId);
+  }
+
+  async recomputeMemberCounts(clusterIds: string[], ts: number): Promise<void> {
+    for (const id of clusterIds) await this.updateProfileStats(id, ts);
+  }
+
+  /* ---------------- 同步水位 ---------------- */
+
+  async getSourceState(sourceKey: string): Promise<CatalogSourceState | null> {
+    const row = this.db
+      .prepare('SELECT * FROM catalog_source_state WHERE source_key = ?')
+      .get(sourceKey);
+    return (row as CatalogSourceState) ?? null;
+  }
+
+  async saveSourceState(s: CatalogSourceState): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO catalog_source_state (
+          source_key, tier, cursor_page, cursor_type, supports_h_param, watermark_ms,
+          profile_count, member_count, stale_count, last_run_at, last_status, last_error
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(source_key) DO UPDATE SET
+          tier = excluded.tier,
+          cursor_page = excluded.cursor_page,
+          cursor_type = excluded.cursor_type,
+          supports_h_param = COALESCE(excluded.supports_h_param, catalog_source_state.supports_h_param),
+          watermark_ms = excluded.watermark_ms,
+          profile_count = excluded.profile_count,
+          member_count = excluded.member_count,
+          stale_count = excluded.stale_count,
+          last_run_at = excluded.last_run_at,
+          last_status = excluded.last_status,
+          last_error = excluded.last_error`
+      )
+      .run(
+        s.source_key,
+        s.tier,
+        s.cursor_page ?? 0,
+        s.cursor_type ?? null,
+        s.supports_h_param ?? null,
+        s.watermark_ms ?? 0,
+        s.profile_count ?? 0,
+        s.member_count ?? 0,
+        s.stale_count ?? 0,
+        s.last_run_at ?? 0,
+        s.last_status ?? null,
+        s.last_error ?? null
+      );
+  }
+
+  /* ---------------- 审核队列 ---------------- */
+
+  async enqueueReview(r: CatalogReviewItem): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO catalog_review_queue
+          (review_id, kind, left_cluster, right_cluster, score, evidence, status, created_at)
+         VALUES (?,?,?,?,?,?,?,?)
+         ON CONFLICT(review_id) DO NOTHING`
+      )
+      .run(
+        r.review_id,
+        r.kind,
+        r.left_cluster,
+        r.right_cluster ?? null,
+        r.score,
+        r.evidence,
+        r.status ?? 'pending',
+        r.created_at
+      );
+  }
+
+  async listReviews(
+    status: string,
+    limit: number,
+    offset: number
+  ): Promise<CatalogReviewItem[]> {
+    return this.db
+      .prepare(
+        'SELECT * FROM catalog_review_queue WHERE status = ? ORDER BY score DESC, created_at DESC LIMIT ? OFFSET ?'
+      )
+      .all(status, limit, offset) as CatalogReviewItem[];
+  }
+
+  async countReviews(status: string): Promise<number> {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS c FROM catalog_review_queue WHERE status = ?')
+      .get(status);
+    return Number((row as { c: number })?.c ?? 0);
+  }
+
+  async getReview(reviewId: string): Promise<CatalogReviewItem | null> {
+    const row = this.db.prepare('SELECT * FROM catalog_review_queue WHERE review_id = ?').get(reviewId);
+    return (row as CatalogReviewItem) ?? null;
+  }
+
+  async decideReview(
+    reviewId: string,
+    status: 'approved' | 'rejected',
+    actor: string
+  ): Promise<CatalogReviewItem | null> {
+    const now = Date.now();
+    this.db
+      .prepare(
+        'UPDATE catalog_review_queue SET status = ?, decided_by = ?, decided_at = ? WHERE review_id = ?'
+      )
+      .run(status, actor, now, reviewId);
+    return this.getReview(reviewId);
+  }
+
+  /* ---------------- 审计 ---------------- */
+
+  async logMerge(entry: {
+    logId: string;
+    action: string;
+    fromId: string;
+    toId: string;
+    score?: number | null;
+    snapshot: string;
+    actor: string;
+    createdAt: number;
+  }): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO catalog_merge_log (log_id, action, from_id, to_id, score, snapshot, actor, created_at)
+         VALUES (?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        entry.logId,
+        entry.action,
+        entry.fromId,
+        entry.toId,
+        entry.score ?? null,
+        entry.snapshot,
+        entry.actor,
+        entry.createdAt
+      );
+  }
+
+  /* ---------------- 元信息 ---------------- */
+
+  async getMeta(key: string): Promise<string | null> {
+    const row = this.db.prepare('SELECT value FROM catalog_meta WHERE key = ?').get(key);
+    return row ? String((row as { value: string }).value) : null;
+  }
+
+  async setMeta(key: string, value: string): Promise<void> {
+    this.db
+      .prepare(
+        'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      )
+      .run(key, value);
+  }
+
+  /* ---------------- 用户记录 ---------------- */
+
+  async upsertUserRecord(r: UserMediaRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO user_media_records (
+          username, cluster_id, kind, active_source_key, active_vod_id, episode_index,
+          play_time, total_time, title, cover, year, total_episodes, remarks, douban_id,
+          type, origin, search_title, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(username, cluster_id, kind) DO UPDATE SET
+          active_source_key = COALESCE(excluded.active_source_key, user_media_records.active_source_key),
+          active_vod_id = COALESCE(excluded.active_vod_id, user_media_records.active_vod_id),
+          episode_index = excluded.episode_index,
+          play_time = excluded.play_time,
+          total_time = excluded.total_time,
+          title = excluded.title,
+          cover = COALESCE(excluded.cover, user_media_records.cover),
+          year = COALESCE(excluded.year, user_media_records.year),
+          total_episodes = MAX(excluded.total_episodes, user_media_records.total_episodes),
+          remarks = COALESCE(excluded.remarks, user_media_records.remarks),
+          douban_id = COALESCE(excluded.douban_id, user_media_records.douban_id),
+          type = COALESCE(excluded.type, user_media_records.type),
+          origin = COALESCE(excluded.origin, user_media_records.origin),
+          search_title = COALESCE(excluded.search_title, user_media_records.search_title),
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        r.username,
+        r.cluster_id,
+        r.kind,
+        r.active_source_key ?? null,
+        r.active_vod_id ?? null,
+        r.episode_index ?? 0,
+        r.play_time ?? 0,
+        r.total_time ?? 0,
+        r.title,
+        r.cover ?? null,
+        r.year ?? null,
+        r.total_episodes ?? 0,
+        r.remarks ?? null,
+        r.douban_id ?? null,
+        r.type ?? null,
+        r.origin ?? null,
+        r.search_title ?? null,
+        r.created_at,
+        r.updated_at
+      );
+  }
+
+  async listUserRecords(
+    username: string,
+    kind: string,
+    limit: number
+  ): Promise<UserMediaRecord[]> {
+    return this.db
+      .prepare(
+        'SELECT * FROM user_media_records WHERE username = ? AND kind = ? ORDER BY updated_at DESC LIMIT ?'
+      )
+      .all(username, kind, limit) as UserMediaRecord[];
+  }
+
+  async getUserRecord(
+    username: string,
+    clusterId: string,
+    kind: string
+  ): Promise<UserMediaRecord | null> {
+    const row = this.db
+      .prepare(
+        'SELECT * FROM user_media_records WHERE username = ? AND cluster_id = ? AND kind = ?'
+      )
+      .get(username, clusterId, kind);
+    return (row as UserMediaRecord) ?? null;
+  }
+
+  async deleteUserRecord(username: string, clusterId: string, kind: string): Promise<void> {
+    this.db
+      .prepare(
+        'DELETE FROM user_media_records WHERE username = ? AND cluster_id = ? AND kind = ?'
+      )
+      .run(username, clusterId, kind);
+  }
+
+  async mapRecordKey(oldKey: string, clusterId: string, resolved: boolean): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO catalog_record_map (old_key, cluster_id, resolved, created_at)
+         VALUES (?,?,?,?) ON CONFLICT(old_key) DO UPDATE SET
+           cluster_id = excluded.cluster_id, resolved = excluded.resolved`
+      )
+      .run(oldKey, clusterId, resolved ? 1 : 0, Date.now());
+  }
+
+  async lookupRecordKey(
+    oldKey: string
+  ): Promise<{ cluster_id: string; resolved: number } | null> {
+    const row = this.db
+      .prepare('SELECT cluster_id, resolved FROM catalog_record_map WHERE old_key = ?')
+      .get(oldKey);
+    return (row as { cluster_id: string; resolved: number }) ?? null;
+  }
+
+  /* ---------------- 统计 ---------------- */
+
+  async stats(): Promise<CatalogStats> {
+    const count = (sql: string) =>
+      Number((this.db.prepare(sql).get() as { c: number })?.c ?? 0);
+    const normMeta = await this.getMeta('norm_version');
+    const built = await this.getMeta('built_at');
+    return {
+      enabled: true,
+      dbType: this.dialect,
+      cacheType: 'unknown',
+      profiles: count("SELECT COUNT(*) AS c FROM catalog_profiles WHERE state = 'active'"),
+      members: count("SELECT COUNT(*) AS c FROM catalog_members WHERE state = 'active'"),
+      externalIds: count('SELECT COUNT(*) AS c FROM catalog_external_ids'),
+      aliases: count('SELECT COUNT(*) AS c FROM catalog_aliases'),
+      pendingReviews: count("SELECT COUNT(*) AS c FROM catalog_review_queue WHERE status = 'pending'"),
+      sources: this.db.prepare('SELECT * FROM catalog_source_state').all() as CatalogSourceState[],
+      normVersion: normMeta ? Number.parseInt(normMeta, 10) : normVersion(),
+      builtAt: built ? Number.parseInt(built, 10) : undefined
+    };
+  }
+
+  async close(): Promise<void> {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 测试辅助：数据库文件路径 */
+  get path(): string {
+    return this.dbPath;
+  }
+}

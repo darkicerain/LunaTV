@@ -1,12 +1,13 @@
-/* eslint-disable @typescript-eslint/no-explicit-any,no-console */
+/* eslint-disable no-console */
 
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { ingestSearchResults } from '@/lib/catalog/ingest';
 import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { generateSearchVariants } from '@/lib/downstream';
-import { recordRequest, getDbQueryCount, resetDbQueryCount } from '@/lib/performance-monitor';
+import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
 import {
   buildResolutionFilterFromSearchParams,
   filterSearchResultsByResolution,
@@ -110,6 +111,9 @@ export async function GET(request: NextRequest) {
     // 分辨率过滤（resolution 已在 downstream 解析阶段装饰）
     flattenedResults = filterSearchResultsByResolution(flattenedResults, resolutionFilter);
     const cacheTime = await getCacheTime();
+
+    // 目录旁路沉淀（Tier A 自学习）：不阻塞响应，内部吞掉所有错误
+    void ingestSearchResults(flattenedResults);
 
     if (flattenedResults.length === 0) {
       // no cache if empty

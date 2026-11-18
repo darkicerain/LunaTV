@@ -3,9 +3,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { ingestRecordBypass } from '@/lib/catalog/ingest';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
-import { recordRequest, getDbQueryCount, resetDbQueryCount } from '@/lib/performance-monitor';
+import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
 import { Favorite } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -356,6 +357,16 @@ export async function POST(request: NextRequest) {
     } as Favorite;
 
     await db.saveFavorite(authInfo.username, source, id, finalFavorite);
+
+    // 目录关联预热（fire-and-forget，不影响收藏主流程）
+    void ingestRecordBypass({
+      sourceKey: source,
+      vodId: id,
+      title: finalFavorite.title,
+      year: finalFavorite.year,
+      cover: finalFavorite.cover,
+      remarks: finalFavorite.remarks
+    });
 
     const successResponse = { success: true };
     const responseSize = Buffer.byteLength(JSON.stringify(successResponse), 'utf8');

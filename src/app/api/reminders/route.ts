@@ -3,9 +3,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { ingestRecordBypass } from '@/lib/catalog/ingest';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
-import { recordRequest, getDbQueryCount, resetDbQueryCount } from '@/lib/performance-monitor';
+import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
 import { Reminder } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -333,6 +334,16 @@ export async function POST(request: NextRequest) {
     } as Reminder;
 
     await db.saveReminder(authInfo.username, source, id, finalReminder);
+
+    // 目录关联预热（fire-and-forget）
+    void ingestRecordBypass({
+      sourceKey: source,
+      vodId: id,
+      title: finalReminder.title,
+      year: finalReminder.year,
+      cover: finalReminder.cover,
+      remarks: finalReminder.remarks
+    });
 
     const successResponse = { success: true };
     const responseSize = Buffer.byteLength(JSON.stringify(successResponse), 'utf8');

@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { ingestDetailResult } from '@/lib/catalog/ingest';
 import { getAvailableApiSites, getCacheTime } from '@/lib/config';
 import { getDetailFromApi, searchFromApi } from '@/lib/downstream';
-import { recordRequest, getDbQueryCount, resetDbQueryCount } from '@/lib/performance-monitor';
+import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
 
 export const runtime = 'nodejs';
 
@@ -308,6 +309,9 @@ export async function GET(request: NextRequest) {
 
       return NextResponse.json(errorResponse, { status: 404 });
     }
+
+    // 目录旁路沉淀 + 直链缓存回填（不阻塞响应）
+    void ingestDetailResult(result);
 
     const cacheTime = await getCacheTime();
 
