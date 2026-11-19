@@ -11,6 +11,7 @@ import {
   Heart,
   KeyRound,
   LogOut,
+  LogIn,
   PlayCircle,
   Settings,
   Shield,
@@ -83,7 +84,8 @@ export const UserMenu: React.FC = () => {
   });
 
   // 🚀 TanStack Query - 追番更新
-  const showWatchingUpdates = authInfo?.username && storageType !== 'localstorage';
+  const showWatchingUpdates =
+    !!authInfo?.username && storageType !== 'localstorage';
   const { data: watchingUpdates } = useWatchingUpdatesQuery({
     enabled: showWatchingUpdates, // 页面加载时就检查（会使用缓存）
   });
@@ -393,13 +395,16 @@ export const UserMenu: React.FC = () => {
     setIsSettingsOpen(false);
   };
 
+  // 是否已登录（免登录浏览模式下游客 authInfo 为空）
+  const isLoggedIn = !!authInfo?.username;
+
   // 检查是否显示管理面板按钮
   const showAdminPanel =
     authInfo?.role === 'owner' || authInfo?.role === 'admin';
 
-  // 检查是否显示修改密码按钮
+  // 检查是否显示修改密码按钮（游客无密码可改）
   const showChangePassword =
-    authInfo?.role !== 'owner' && storageType !== 'localstorage';
+    isLoggedIn && authInfo?.role !== 'owner' && storageType !== 'localstorage';
 
   // 检查是否显示播放统计按钮（所有登录用户，且非localstorage存储）
   const showPlayStats = authInfo?.username && storageType !== 'localstorage';
@@ -444,22 +449,24 @@ export const UserMenu: React.FC = () => {
           <div className='space-y-1'>
             <div className='flex items-center justify-between'>
               <span className='text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'>
-                当前用户
+                {isLoggedIn ? '当前用户' : '未登录'}
               </span>
-              <span
-                className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-xs font-medium ${(authInfo?.role || 'user') === 'owner'
-                  ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300'
-                  : (authInfo?.role || 'user') === 'admin'
-                    ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
-                    : 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300'
-                  }`}
-              >
-                {getRoleText(authInfo?.role || 'user')}
-              </span>
+              {isLoggedIn && (
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-xs font-medium ${authInfo?.role === 'owner'
+                    ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300'
+                    : authInfo?.role === 'admin'
+                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
+                      : 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300'
+                    }`}
+                >
+                  {getRoleText(authInfo?.role || 'user')}
+                </span>
+              )}
             </div>
             <div className='flex items-center justify-between'>
               <div className='font-semibold text-gray-900 dark:text-gray-100 text-sm truncate'>
-                {authInfo?.username || 'default'}
+                {authInfo?.username || '游客'}
               </div>
               <div className='text-[10px] text-gray-400 dark:text-gray-500'>
                 数据存储：
@@ -621,14 +628,27 @@ export const UserMenu: React.FC = () => {
           {/* 分割线 */}
           <div className='my-1 border-t border-gray-200 dark:border-gray-700'></div>
 
-          {/* 登出按钮 */}
-          <button
-            onClick={handleLogout}
-            className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-[background-color] duration-150 ease-in-out text-sm'
-          >
-            <LogOut className='w-4 h-4' />
-            <span className='font-medium'>登出</span>
-          </button>
+          {/* 登录 / 登出按钮 */}
+          {isLoggedIn ? (
+            <button
+              onClick={handleLogout}
+              className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-[background-color] duration-150 ease-in-out text-sm'
+            >
+              <LogOut className='w-4 h-4' />
+              <span className='font-medium'>登出</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                handleCloseMenu();
+                router.push('/login');
+              }}
+              className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-green-600 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/20 transition-[background-color] duration-150 ease-in-out text-sm'
+            >
+              <LogIn className='w-4 h-4' />
+              <span className='font-medium'>登录</span>
+            </button>
+          )}
 
           {/* 分割线 */}
           <div className='my-1 border-t border-gray-200 dark:border-gray-700'></div>
