@@ -2,7 +2,7 @@
 
 'use client';
 
-import { Cat, Clover, Film, FolderOpen, Globe, Home, MoreHorizontal, PlaySquare, Radio, Search, Sparkles, Star, Tv, X } from 'lucide-react';
+import { Cat, Clover, Film, FolderOpen, Home, MoreHorizontal, PlaySquare, Radio, Search, Sparkles, Star, Tv, X } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useQuery, queryOptions } from '@tanstack/react-query';
@@ -71,13 +71,6 @@ export default function ModernNav({ showAIButton = false, onAIButtonClick }: Mod
       href: '/search',
       color: 'text-blue-500',
       gradient: 'from-blue-500 to-cyan-500',
-    },
-    {
-      icon: Globe,
-      label: '源浏览器',
-      href: '/source-browser',
-      color: 'text-emerald-500',
-      gradient: 'from-emerald-500 to-green-500',
     },
     {
       icon: Film,

@@ -3,6 +3,7 @@
 import {
   ChevronDown,
   Database,
+  Globe,
   Home,
   LogOut,
   PanelLeftClose,
@@ -21,6 +22,7 @@ import { ThemeToggle } from '@/components/ThemeToggle';
 const ADMIN_NAV: { href: string; label: string; icon: typeof Settings }[] = [
   { href: '/admin', label: '后台总览', icon: Settings },
   { href: '/admin/catalog', label: '视频目录', icon: Database },
+  { href: '/admin/source-browser', label: '源浏览器', icon: Globe },
 ];
 
 export default function AdminShell({
@@ -36,10 +38,26 @@ export default function AdminShell({
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const inSettings = pathname.startsWith('/admin/settings');
-  // 进入分区页时默认展开配置分组（初始值即可，无需 effect）
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
-    settings: inSettings,
-  }));
+  // 一级「配置管理」分组默认在分区页展开；二级分类分组默认只展开当前页所属分组。
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    const initial: Record<string, boolean> = { settings: inSettings };
+    if (inSettings) {
+      const currentKey = pathname.split('/').pop() || '';
+      for (const g of ADMIN_SECTION_GROUPS) {
+        initial[g.key] = g.items.some((s) => s.key === currentKey);
+      }
+    }
+    return initial;
+  });
+  // 同一次挂载内从别的路径进入分区页时，确保当前分组可见
+  const currentSectionKey = inSettings ? pathname.split('/').pop() || '' : '';
+  const currentGroupKey =
+    ADMIN_SECTION_GROUPS.find((g) =>
+      g.items.some((s) => s.key === currentSectionKey)
+    )?.key ?? '';
+  if (currentGroupKey && openGroups[currentGroupKey] === undefined) {
+    setOpenGroups((p) => ({ ...p, [currentGroupKey]: true }));
+  }
   const toggleGroup = (key: string) =>
     setOpenGroups((p) => ({ ...p, [key]: !p[key] }));
 
@@ -156,18 +174,28 @@ export default function AdminShell({
                     );
                     return (
                       <li key={group.key}>
-                        <Link
-                          href={`/admin/settings/${group.items[0].key}`}
+                        <button
+                          type='button'
+                          onClick={() => toggleGroup(group.key)}
                           title={group.label}
-                          className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium ${
+                          aria-expanded={openGroups[group.key] === true}
+                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium ${
                             groupActive
                               ? 'text-gray-900 dark:text-gray-100'
                               : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100'
                           }`}
                         >
                           <GroupIcon className='h-3.5 w-3.5 shrink-0' />
-                          <span className='truncate'>{group.label}</span>
-                        </Link>
+                          <span className='flex-1 truncate text-left'>
+                            {group.label}
+                          </span>
+                          <ChevronDown
+                            className={`h-3 w-3 shrink-0 transition-transform ${
+                              openGroups[group.key] === true ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                        {openGroups[group.key] === true && (
                         <ul className='mt-0.5 ml-2 space-y-0.5'>
                           {group.items.map((s) => {
                             const href = `/admin/settings/${s.key}`;
@@ -189,6 +217,7 @@ export default function AdminShell({
                             );
                           })}
                         </ul>
+                        )}
                       </li>
                     );
                   })}

@@ -8,7 +8,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { ClientCache } from '@/lib/client-cache';
-import PageLayout from '@/components/PageLayout';
 import type { DoubanItem, SearchResult as GlobalSearchResult } from '@/lib/types';
 
 type Source = { key: string; name: string; api: string };
@@ -609,8 +608,7 @@ export default function SourceBrowserPage() {
   };
 
   return (
-    <PageLayout activePath='/source-browser'>
-      <div className='max-w-7xl mx-auto space-y-6 -mt-6 md:mt-0 pb-40 md:pb-safe-bottom'>
+    <div className='max-w-7xl mx-auto space-y-6 pb-4 md:pb-8'>
         {/* Header - 美化版 */}
         <div className='relative'>
           <div className='absolute inset-0 bg-linear-to-r from-emerald-400/10 via-green-400/10 to-teal-400/10 rounded-2xl blur-3xl'></div>
@@ -1335,7 +1333,6 @@ export default function SourceBrowserPage() {
             </div>
           </div>
         )}
-      </div>
-    </PageLayout>
+    </div>
   );
 }

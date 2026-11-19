@@ -2,7 +2,7 @@
 
 'use client';
 
-import { Box, Cat, Clover, Film, Globe, Home, PlaySquare, Radio, Star, Tv } from 'lucide-react';
+import { Box, Cat, Clover, Film, Home, PlaySquare, Radio, Star, Tv } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -52,14 +52,6 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       activeGradient: 'bg-gradient-to-r from-violet-500 to-purple-600',
       activeTextColor: 'text-white',
       hoverBg: 'hover:bg-violet-500/20',
-    },
-    {
-      icon: Globe,
-      label: '源浏览',
-      href: '/source-browser',
-      activeGradient: 'bg-gradient-to-r from-blue-500 to-cyan-500',
-      activeTextColor: 'text-white',
-      hoverBg: 'hover:bg-blue-500/20',
     },
     {
       icon: Film,
@@ -145,10 +137,6 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
 
       // 首页特殊处理
       if (href === '/' && decodedActive === '/') return true;
-
-      // 源浏览特殊处理
-      if (href === '/source-browser' && decodedActive.startsWith('/source-browser'))
-        return true;
 
       // 短剧特殊处理
       if (href === '/shortdrama' && decodedActive.startsWith('/shortdrama'))

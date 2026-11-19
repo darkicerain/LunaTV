@@ -15,6 +15,17 @@ module.exports = (phase) => {
 
     reactStrictMode: false,
 
+    // 源浏览器已迁移到管理后台，旧地址保持可用
+    async redirects() {
+      return [
+        {
+          source: '/source-browser',
+          destination: '/admin/source-browser',
+          permanent: false,
+        },
+      ];
+    },
+
     // Puppeteer/Chromium 相关包不进行 bundle（用于 Vercel serverless）
     // 已移除 Puppeteer 依赖以减少包体积（78MB），如需恢复请取消注释并安装依赖
     // serverExternalPackages: ['@sparticuz/chromium', 'puppeteer-core'],
