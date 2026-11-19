@@ -3,7 +3,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { getCatalogStore } from '@/lib/catalog/db';
 import { ingestSearchResults } from '@/lib/catalog/ingest';
+import { catalogHitsToSearchResults } from '@/lib/catalog/search-results';
 import { getAvailableApiSites, getCacheTime, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { generateSearchVariants } from '@/lib/downstream';
@@ -12,6 +14,7 @@ import {
   buildResolutionFilterFromSearchParams,
   filterSearchResultsByResolution,
 } from '@/lib/video-quality';
+import type { SearchResult } from '@/lib/types';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -21,26 +24,8 @@ export async function GET(request: NextRequest) {
   const startMemory = process.memoryUsage().heapUsed;
   resetDbQueryCount();
 
+  // 免登录观看：游客可搜索（本地目录索引优先，回源亦不依赖用户身份）
   const authInfo = getAuthInfoFromCookie(request);
-  if (!authInfo || !authInfo.username) {
-    const errorResponse = { error: 'Unauthorized' };
-    const errorSize = Buffer.byteLength(JSON.stringify(errorResponse), 'utf8');
-
-    recordRequest({
-      timestamp: startTime,
-      method: 'GET',
-      path: '/api/search',
-      statusCode: 401,
-      duration: Date.now() - startTime,
-      memoryUsed: (process.memoryUsage().heapUsed - startMemory) / 1024 / 1024,
-      dbQueries: getDbQueryCount(),
-      requestSize: 0,
-      responseSize: errorSize,
-    });
-
-    return NextResponse.json(errorResponse, { status: 401 });
-  }
-
   const { searchParams } = new URL(request.url);
   const query = searchParams.get('q');
   const resolutionFilter = buildResolutionFilterFromSearchParams(searchParams);
@@ -77,7 +62,46 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const apiSites = await getAvailableApiSites(authInfo.username);
+
+  // 优先查本地目录索引（已去重的档案+成员）。命中即直接返回，不再请求各视频源 API。
+  const catalogStore = getCatalogStore();
+  if (catalogStore) {
+    let catalogResults: SearchResult[] = [];
+    try {
+      catalogResults = catalogHitsToSearchResults(catalogStore.searchProfiles(query, 50));
+    } catch {
+      catalogResults = [];
+    }
+    if (catalogResults.length > 0) {
+      if (!config.SiteConfig.DisableYellowFilter) {
+        catalogResults = catalogResults.filter((result) => {
+          const typeName = result.type_name || '';
+          return !yellowWords.some((word: string) => typeName.includes(word));
+        });
+      }
+      catalogResults = filterSearchResultsByResolution(catalogResults, resolutionFilter);
+      const cacheTime = await getCacheTime();
+      const successResponse = { results: catalogResults, source: 'catalog' };
+      recordRequest({
+        timestamp: startTime,
+        method: 'GET',
+        path: '/api/search',
+        statusCode: 200,
+        duration: Date.now() - startTime,
+        memoryUsed: (process.memoryUsage().heapUsed - startMemory) / 1024 / 1024,
+        dbQueries: getDbQueryCount(),
+        requestSize: 0,
+        responseSize: Buffer.byteLength(JSON.stringify(successResponse), 'utf8'),
+        filter: `query:${query}`,
+      });
+      return NextResponse.json(successResponse, {
+        headers: { 'Cache-Control': `public, max-age=${Math.min(cacheTime, 60)}` },
+      });
+    }
+  }
+
+  // 本地目录未命中：回源各视频源 API，并旁路沉淀进目录
+  const apiSites = await getAvailableApiSites(authInfo?.username);
 
   // 优化：预计算搜索变体，智能生成（普通查询1个，需要变体的2个）
   const searchVariants = generateSearchVariants(query);
