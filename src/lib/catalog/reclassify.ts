@@ -16,6 +16,8 @@ export interface ReclassifyResult {
   changed: number;
   skipped: number;
   completed: boolean;
+  /** 本批最后一个 cluster_id；completed=false 时作为下一批的 after 游标 */
+  lastClusterId?: string;
 }
 
 export async function reclassifyProfiles(
@@ -58,5 +60,6 @@ export async function reclassifyProfiles(
       out.skipped++;
     }
   }
+  if (rows.length > 0) out.lastClusterId = rows[rows.length - 1].cluster_id;
   return out;
 }

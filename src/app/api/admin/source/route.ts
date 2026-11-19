@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
 
     switch (action) {
       case 'add': {
-        const { key, name, api, detail, is_adult, type, weight } = body as {
+        const { key, name, api, detail, is_adult, type, weight, categories } = body as {
           key?: string;
           name?: string;
           api?: string;
@@ -66,6 +66,7 @@ export async function POST(request: NextRequest) {
           is_adult?: boolean;
           type?: 'vod' | 'shortdrama';
           weight?: number;
+          categories?: Array<{ id: string; name: string; kind: string; enabled?: boolean }>;
         };
         if (!key || !name || !api) {
           return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
@@ -93,11 +94,12 @@ export async function POST(request: NextRequest) {
           is_adult: is_adult || false,
           type: type || 'vod',
           weight: weight !== undefined ? Math.max(0, Math.min(100, weight)) : 50,
+          ...(Array.isArray(categories) && categories.length > 0 ? { categories } : {}),
         });
         break;
       }
       case 'update': {
-        const { key, name, api, detail, is_adult, type, weight } = body as {
+        const { key, name, api, detail, is_adult, type, weight, categories } = body as {
           key?: string;
           name?: string;
           api?: string;
@@ -105,6 +107,7 @@ export async function POST(request: NextRequest) {
           is_adult?: boolean;
           type?: 'vod' | 'shortdrama';
           weight?: number;
+          categories?: Array<{ id: string; name: string; kind: string; enabled?: boolean }>;
         };
         if (!key) {
           return NextResponse.json({ error: '缺少 key 参数' }, { status: 400 });
@@ -129,6 +132,7 @@ export async function POST(request: NextRequest) {
         if (is_adult !== undefined) entry.is_adult = is_adult;
         if (type !== undefined) entry.type = type;
         if (weight !== undefined) entry.weight = Math.max(0, Math.min(100, weight));
+        if (Array.isArray(categories)) entry.categories = categories;
         break;
       }
       case 'disable': {

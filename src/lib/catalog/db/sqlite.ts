@@ -1375,26 +1375,27 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const cap = Math.max(1, Math.min(q.limit ?? 24, 100));
     const offset = Math.max(0, q.offset ?? 0);
     const where: string[] = ["p.state = 'active'"];
-    const params: unknown[] = [];
+    const whereParams: unknown[] = [];
 
     if (q.kind) {
       where.push('p.kind = ?');
-      params.push(q.kind);
+      whereParams.push(q.kind);
     }
     if (q.year && q.year > 0) {
       where.push('p.year = ?');
-      params.push(q.year);
+      whereParams.push(q.year);
     }
     if (q.yearFrom && q.yearFrom > 0) {
       where.push('p.year >= ?');
-      params.push(q.yearFrom);
+      whereParams.push(q.yearFrom);
     }
     if (q.yearTo && q.yearTo > 0) {
       where.push('p.year <= ?');
-      params.push(q.yearTo);
+      whereParams.push(q.yearTo);
     }
 
     const join: string[] = [];
+    const joinParams: unknown[] = [];
     const personCond = (name: string, role: string | null): boolean => {
       const norm = normPersonName(name);
       if (!norm) return false;
@@ -1411,7 +1412,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
             JOIN catalog_people pe ON pe.person_id = cp.person_id
             WHERE cp.cluster_id = p.cluster_id AND pe.norm_name = ?${role ? ' AND cp.role = ?' : ''})`
         );
-        params.push(...(role ? [norm, role] : [norm]));
+        joinParams.push(...(role ? [norm, role] : [norm]));
         return true;
       }
       const like = `%${norm.replace(/[%_]/g, (c) => `\\${c}`)}%`;
@@ -1420,7 +1421,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           JOIN catalog_people pe ON pe.person_id = cp.person_id
           WHERE cp.cluster_id = p.cluster_id AND pe.norm_name LIKE ? ESCAPE '\\'${role ? ' AND cp.role = ?' : ''})`
       );
-      params.push(...(role ? [like, role] : [like]));
+      joinParams.push(...(role ? [like, role] : [like]));
       return true;
     };
     if (q.actor) personCond(q.actor, 'actor');
@@ -1442,14 +1443,14 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
               JOIN catalog_tags t ON t.tag_id = ct.tag_id
               WHERE ct.cluster_id = p.cluster_id AND t.norm_tag = ?)`
           );
-          params.push(norm);
+          joinParams.push(norm);
         } else {
           join.push(
             `EXISTS (SELECT 1 FROM catalog_cluster_tags ct
               JOIN catalog_tags t ON t.tag_id = ct.tag_id
               WHERE ct.cluster_id = p.cluster_id AND t.norm_tag LIKE ? ESCAPE '\\')`
           );
-          params.push(`%${norm.replace(/[%_]/g, (c) => `\\${c}`)}%`);
+          joinParams.push(`%${norm.replace(/[%_]/g, (c) => `\\${c}`)}%`);
         }
       }
     }
@@ -1464,7 +1465,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
                      WHERE ti.cluster_id = p.cluster_id
                        AND (ti.key_value = ? OR ti.key_value LIKE ? ESCAPE '\\')))`
       );
-      params.push(norm, `${norm}%`, like, norm, `${norm}%`);
+      whereParams.push(norm, `${norm}%`, like, norm, `${norm}%`);
     }
 
     // 无任何筛选条件时不返回全库，避免误用
@@ -1477,7 +1478,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
                  WHERE ${[...where, ...join].join(' AND ')}
                  ORDER BY p.hit_count DESC, p.member_count DESC, p.updated_at DESC
                  LIMIT ? OFFSET ?`;
-    const rows = this.db.prepare(sql).all(...params, cap, offset) as ProfileSearchRow[];
+    const rows = this.db
+      .prepare(sql)
+      .all(...whereParams, ...joinParams, cap, offset) as ProfileSearchRow[];
     const hits = this.buildHits(rows);
     hits.sort((a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount);
     return hits;

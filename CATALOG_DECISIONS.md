@@ -241,3 +241,21 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | D3 | `/api/search/ws` 未命中时发送 `start(totalSources=0)` + `complete(totalResults=0)` 两个合法 SSE 事件 | 前端流式 reducer 正常收尾，不报错；搜索结果计数区在 `totalSources=0` 时不渲染 |
 | D4 | `/api/search` 响应保留 `source: 'catalog'` 字段，空结果也返回 200 | 与命中分支结构一致，前端无需分支处理 |
 | D5 | 黄色过滤在 catalog 分支保留；分辨率过滤在 catalog 分支保留 | 与原回源路径语义一致 |
+
+## 15. 品类配置化、成人入口、源分类映射与演员/标签检索（用户大需求）
+
+需求：kindHint 加 adult 并读配置分类；首页导航加"成人"；添加视频源必须检测有效性并自动解析分类树，为本地 kind 映射每源每分类，未勾选不入库；可重跑分类后台任务；重新设计数据库支持演员(去重)/标签(去重)/导演/年份检索（元数据 douban>tmdb>cms），演员导演加入判重打分。
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| D1 | 品类注册表独立为 `src/lib/catalog/kinds.ts`：`movie/tv/anime/doc/short/adult`；`kindFromTypeName()` 关键词兜底（adult 关键词排在 tv/anime 之前，避免"福利短剧/伦理片"误判） | 单一事实来源；兜底保证未配置源的旧行为不变 |
+| D2 | kind 判定优先级：`IngestCandidate.kind`（由源分类映射注入）> 关键词兜底。`kindHint()` 只读 c.kind 或调 kinds.ts | 用户要求"读取配置进行分类"；配置是显式意图，优先于猜测 |
+| D3 | 源分类映射存 `SourceConfig.categories[] = {id,name,kind,enabled}`（不建新表） | 与源配置同源，编辑即生效；数据量小（每源几十条）。`enabled=false` 或"配置了映射但该分类未列出"→ 同步时整个分类不入库（用户："没有对应勾选的不入库"）。注意：取消勾选只阻止新入库，已入库档案不删除（删除属档案生命周期管理，走 decay/人工） |
+| D4 | 有效性检测与分类树解析走新端点 `GET /api/catalog/source/probe?api=`（`?ac=videolist` 读 total/ttype），后台添加源表单与编辑弹窗内嵌 `SourceCategoryEditor`；添加按钮先 probe，不可达弹确认框（可仍添加） | 用户要求"添加视频源必须检测有效性"；确认框而非硬阻断，避免源临时抖动挡住合法配置 |
+| D5 | 重跑分类 `POST /api/catalog/reclassify {limit,after}`：按 cluster_id 游标分批；`meta_rank>=2`（豆瓣/TMDB 取信）的档案 kind 不覆盖；管理页"同步控制"提供"重跑分类(kind)"按钮自动循环批次 | 关键词规则或映射调整后可全量重算；保护外部元数据仲裁结果 |
+| D6 | 新表：`catalog_people`(norm_name UNIQUE)、`catalog_cluster_people`(cluster,person,role)、`catalog_tags`(norm_tag UNIQUE)、`catalog_cluster_tags`；`catalog_profiles.year` 加索引。人物/标签全局按 norm 去重（全角折叠/空白折叠/拉丁小写），CMS `vod_actor/vod_director` 用 `/`、`,` 等分隔拆分，`未知/-/null` 过滤 | 用户要求"演员(加入自动去重)，标签(加入自动去重)，导演，年份"。独立表+关系表是标准检索建模；norm 去重成本极低、可后处理 |
+| D7 | 写入路径：ingest 时写 CMS 的 actors/directors；enrich 时 douban(rexxar actors/directors/genres) > tmdb(credits 接口) 覆盖写。`source` 列记录最后写入方，douban 可覆盖 tmdb/cms 标记，低优先级只补缺 | 元数据优先级与 §12 一致（douban>tmdb>cms）。people/tags 本身不受 meta_rank 档案仲裁限制（多来源互补是有益的） |
+| D8 | 判重打分：候选与档案共有演员/导演每个 +0.08（封顶 +0.24），evidence=`people:n`；L0-L3 判定顺序不变 | 用户要求"将演员和导演加入判重打分"。同片演职人员交集是强证据；封顶避免超过 AUTO_MERGE 阈值太多而误并翻拍/系列 |
+| D9 | 检索：`searchProfilesFiltered(query,kind,actor,director,tag,year/yearFrom/yearTo)` 全部 AND 组合；人物/标签先 norm 精确、失败降级 LIKE 包含；`GET /api/catalog/search` 增加同名参数（有筛选参数时强制 mode=catalog）；`GET /api/catalog/suggest` 供补全（按关联档案热度排序） | 筛选无法回源（外部 ID/年份等本地已有），与 §14"只走本地"一致 |
+| D10 | 前台新页 `/browse`：品类标签 + 标题/演员/导演/标签/年份筛选（走 /api/catalog/search catalog 模式，分页 offset）；首页/侧栏/移动导航在 `SiteConfig.ShowAdultContent=true` 时显示"成人"入口（`/browse?kind=adult`），经 `RUNTIME_CONFIG.SHOW_ADULT_CONTENT` 下发 | 用户要求"首页导航添加成人"。复用现有成人内容权限体系（不引入第二套开关）；未开启时导航不出现 |
+| D11 | 统计接口增加 people/tags 计数 | 管理页可观察新索引规模 |

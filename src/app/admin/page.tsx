@@ -57,6 +57,7 @@ import { ADMIN_SECTION_GROUPS, findAdminSection } from '@/lib/admin-sections';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 
 import PerformanceMonitor from '@/components/admin/PerformanceMonitor';
+import SourceCategoryEditor from '@/components/admin/SourceCategoryEditor';
 import AIRecommendConfig from '@/components/AIRecommendConfig';
 import BilibiliConfig from '@/components/BilibiliConfig';
 import CacheManager from '@/components/CacheManager';
@@ -415,6 +416,13 @@ interface CronConfig {
 }
 
 // 视频源数据类型
+interface SourceCategoryRow {
+  id: string;
+  name: string;
+  kind: string; // '' = 按关键词兜底
+  enabled?: boolean;
+}
+
 interface DataSource {
   name: string;
   key: string;
@@ -425,6 +433,7 @@ interface DataSource {
   is_adult?: boolean;
   type?: 'vod' | 'shortdrama'; // 视频源类型：vod=普通视频，shortdrama=短剧
   weight?: number; // 优先级权重：0-100，数字越大优先级越高，默认50
+  categories?: SourceCategoryRow[]; // 源分类→本地 kind 映射（CATALOG_DECISIONS §15）
 }
 
 // 直播源数据类型
@@ -3362,8 +3371,36 @@ const VideoSourceConfig = ({
     ).length;
   }, [validationResults]);
 
-  const handleAddSource = () => {
+  // 添加前先检测源有效性（CATALOG_DECISIONS §15）。不可达时弹确认框，由管理员决定是否仍添加。
+  const handleAddSource = async () => {
     if (!newSource.name || !newSource.key || !newSource.api) return;
+    try {
+      const res = await fetch(
+        `/api/catalog/source/probe?api=${encodeURIComponent(newSource.api)}`
+      );
+      const data = await res.json();
+      if (data.reachable === false) {
+        setConfirmModal({
+          isOpen: true,
+          title: '源有效性检测失败',
+          message: `该源当前无法连通（${data.error ?? '未知错误'}）。仍要添加吗？添加后同步时可能会被跳过。`,
+          onConfirm: () => {
+            setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: () => { }, onCancel: () => { } });
+            doAddSource();
+          },
+          onCancel: () => {
+            setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: () => { }, onCancel: () => { } });
+          }
+        });
+        return;
+      }
+    } catch {
+      /* 探测接口异常时不阻塞添加 */
+    }
+    doAddSource();
+  };
+
+  const doAddSource = () => {
     withLoading('addSource', async () => {
       await callSourceApi({
         action: 'add',
@@ -3373,6 +3410,7 @@ const VideoSourceConfig = ({
         detail: newSource.detail,
         is_adult: newSource.is_adult,
         type: newSource.type,
+        categories: newSource.categories,
       });
       setNewSource({
         name: '',
@@ -3407,6 +3445,7 @@ const VideoSourceConfig = ({
         detail: editingSource.detail,
         is_adult: editingSource.is_adult,
         type: editingSource.type,
+        categories: editingSource.categories,
       });
       setEditingSource(null);
     }).catch(() => {
@@ -4436,6 +4475,12 @@ const VideoSourceConfig = ({
               </div>
             )}
           </div>
+          {/* 目录分类映射：有效性检测 + 分类树 → 本地 kind */}
+          <SourceCategoryEditor
+            api={newSource.api}
+            value={newSource.categories}
+            onChange={(categories) => setNewSource((prev) => ({ ...prev, categories }))}
+          />
           <div className='flex justify-end'>
             <button
               onClick={handleAddSource}
@@ -4553,6 +4598,15 @@ const VideoSourceConfig = ({
                   </label>
                 </div>
               </div>
+
+              {/* 目录分类映射：有效性检测 + 分类树 → 本地 kind */}
+              <SourceCategoryEditor
+                api={editingSource.api}
+                value={editingSource.categories}
+                onChange={(categories) =>
+                  setEditingSource((prev) => (prev ? { ...prev, categories } : null))
+                }
+              />
 
               {/* 操作按钮 */}
               <div className='flex justify-end space-x-3 pt-4 border-t border-gray-200 dark:border-gray-700'>

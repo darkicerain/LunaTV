@@ -560,6 +560,8 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
 function SyncTab({ onError }: { onError: (e: unknown) => void }) {
   const [status, setStatus] = useState<any>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [reclassifying, setReclassifying] = useState(false);
+  const [reclassifyMsg, setReclassifyMsg] = useState('');
 
   const load = useCallback(() => {
     api('/api/catalog/sync/status').then(setStatus).catch(onError);
@@ -583,6 +585,33 @@ function SyncTab({ onError }: { onError: (e: unknown) => void }) {
     });
   const stop = () => api('/api/catalog/sync/start', { method: 'DELETE' }).then(load).catch(onError);
 
+  // 重跑分类：按当前源分类映射/关键词规则重新计算全部档案 kind，分批直到完成
+  const reclassify = async () => {
+    setReclassifying(true);
+    setReclassifyMsg('重跑分类中…');
+    try {
+      let after = '';
+      let changed = 0;
+      let scanned = 0;
+      for (let i = 0; i < 400; i++) {
+        const d = await api('/api/catalog/reclassify', {
+          method: 'POST',
+          body: JSON.stringify({ limit: 2000, after })
+        });
+        scanned += d.scanned ?? 0;
+        changed += d.changed ?? 0;
+        if (d.completed || !d.lastClusterId) break;
+        after = d.lastClusterId;
+      }
+      setReclassifyMsg(`完成：扫描 ${scanned}，更新 ${changed}`);
+    } catch (e) {
+      setReclassifyMsg('');
+      onError(e);
+    } finally {
+      setReclassifying(false);
+    }
+  };
+
   if (!status) return <p className="text-sm text-gray-500">加载中…</p>;
 
   const progressByKey = new Map<string, any>(
@@ -601,6 +630,15 @@ function SyncTab({ onError }: { onError: (e: unknown) => void }) {
         <button onClick={load} className="p-1.5 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
           <RefreshCw className="h-4 w-4" />
         </button>
+        <button
+          onClick={reclassify}
+          disabled={reclassifying}
+          title="按当前源分类映射与关键词规则重新计算所有档案的品类（kind），外部元数据（豆瓣/TMDB）取信的档案不受影响"
+          className="px-3 py-1.5 rounded bg-indigo-600 text-white disabled:opacity-50"
+        >
+          {reclassifying ? '重跑分类中…' : '重跑分类(kind)'}
+        </button>
+        {reclassifyMsg && <span className="text-xs text-indigo-600 dark:text-indigo-400">{reclassifyMsg}</span>}
         <span className="text-xs text-gray-500">勾选源则只同步所选；不勾选为全部（后台长跑，游标续跑）</span>
       </div>
 

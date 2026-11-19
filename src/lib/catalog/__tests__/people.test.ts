@@ -101,6 +101,13 @@ describe('catalog store: people / tags / 筛选', () => {
     const byTag = store.searchProfilesFiltered({ tag: '喜剧' });
     expect(byTag).toHaveLength(1);
 
+    // 关键词 + 演员组合（参数顺序回归）
+    const byBoth = store.searchProfilesFiltered({ query: '甲片', actor: '张三' });
+    expect(byBoth).toHaveLength(1);
+    expect(byBoth[0].clusterId).toBe(m1.clusterId);
+    const byBothEmpty = store.searchProfilesFiltered({ query: '甲片', actor: '李四' });
+    expect(byBothEmpty).toHaveLength(0);
+
     // 按年份范围
     const byYear = store.searchProfilesFiltered({ yearFrom: 2021, yearTo: 2022 });
     expect(byYear).toHaveLength(1);
