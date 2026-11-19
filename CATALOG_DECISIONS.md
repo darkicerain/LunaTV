@@ -229,3 +229,15 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | D6 | 匹配即触发 `enrichCluster` 充实（匹配与充实一体完成）；批量默认 20 个/次 | `subject_suggest`+rexxar 都有反爬风险，小批量+手动触发可控。`listProfilesWithoutExtId` 按 hit_count 优先处理热档案 |
 | D7 | 幂等：已有 douban ID 的档案直接跳过（返回现有 ID） | 重复点击安全 |
 | D8 | 候选的豆瓣 ID 若已属于其它档案则跳过不写（`getExtId` 预检查） | `addExtId` 的 upsert 会按 `(id_type,id_value)` 抢占 cluster，搜索匹配若抢走源数据自带的 ID 会把两个本应分离的档案在 L0 判重上误并。实测：不同 CMS 档案的同名作品在豆瓣是同一 subject，抢占风险真实存在 |
+
+## 14. 影视搜索不回退（用户决策："影视搜索不回退"的意思是不回退，只走本地搜索）
+
+`/api/search` 与 `/api/search/ws` 本地目录索引未命中时**不再回源各视频源 API**，直接返回空结果。此前的"本地优先、未命中回源"策略作废。
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| D1 | 两个搜索端点删除回源段（`getAvailableApiSites` + `searchFromApi` 并发），未命中即空结果 | 用户明确要求只走本地；行为可预期、响应快（去掉最长 ~20s 的回源等待），也不消耗各视频源 API 配额 |
+| D2 | 回源旁路沉淀（`ingestSearchResults`，Tier A 自学习）随回源一并移除 | 没有回源数据就没有沉淀来源。目录数据的增长完全依赖后台同步任务（/admin/catalog 源同步）与豆瓣搜索匹配（§13），"搜过即入库"的自学习途径停用 |
+| D3 | `/api/search/ws` 未命中时发送 `start(totalSources=0)` + `complete(totalResults=0)` 两个合法 SSE 事件 | 前端流式 reducer 正常收尾，不报错；搜索结果计数区在 `totalSources=0` 时不渲染 |
+| D4 | `/api/search` 响应保留 `source: 'catalog'` 字段，空结果也返回 200 | 与命中分支结构一致，前端无需分支处理 |
+| D5 | 黄色过滤在 catalog 分支保留；分辨率过滤在 catalog 分支保留 | 与原回源路径语义一致 |
