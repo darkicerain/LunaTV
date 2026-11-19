@@ -26,7 +26,7 @@ export function catalogHitsToSearchResults(hits: CatalogSearchHit[]): SearchResu
         year: h.year ? String(h.year) : '',
         type_name: h.typeName ?? undefined,
         class: h.kind || undefined,
-        remarks: m.remarks ?? undefined,
+        remarks: m.remarks || undefined,
         douban_id:
           h.primaryExtType === 'douban' && h.primaryExtId
             ? Number(h.primaryExtId) || undefined

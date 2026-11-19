@@ -327,7 +327,7 @@ function BrowseContent() {
                     episodes={0}
                     source={first.source}
                     source_name={first.source_name}
-                    remarks={first.remarks}
+                    remarks={first.remarks || undefined}
                     douban_id={first.douban_id}
                     from="search"
                     type={

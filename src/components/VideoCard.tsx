@@ -208,7 +208,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
 
   // 🔥 判断是否应该显示提醒按钮（即将上映或新上映）
   const isNewRelease = remarks && (remarks.includes('已上映') || remarks.includes('今日上映'));
-  const shouldShowBell = isUpcoming || isNewRelease;
+  const shouldShowBell = Boolean(isUpcoming || isNewRelease);
 
   // 🚀 TanStack Query - 获取收藏/提醒状态
   const { data: favoritedStatus } = useIsFavoritedQuery(
@@ -294,7 +294,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
 
       // 🔥 修复：检查是否是"新上映"的内容
       const isNewRelease = remarks && (remarks.includes('已上映') || remarks.includes('今日上映'));
-      const shouldShowBell = isUpcoming || isNewRelease;
+      const shouldShowBell = Boolean(isUpcoming || isNewRelease);
 
       if (shouldShowBell) {
         // ========== 即将上映或新上映 → 操作提醒 ==========
@@ -704,7 +704,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
     if (config.showHeart && actualSource && actualId) {
       // 🔥 修复：检查是否是"新上映"的内容
       const isNewRelease = remarks && (remarks.includes('已上映') || remarks.includes('今日上映'));
-      const shouldShowBell = isUpcoming || isNewRelease;
+      const shouldShowBell = Boolean(isUpcoming || isNewRelease);
 
       // 🚀 使用乐观状态显示，提供即时UI反馈
       const currentState = shouldShowBell
@@ -1087,7 +1087,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
                   {(() => {
                     // 🔥 修复：如果是"新上映"的内容（remarks包含"已上映"或"今日上映"），显示Bell图标
                     const isNewRelease = remarks && (remarks.includes('已上映') || remarks.includes('今日上映'));
-                    const shouldShowBell = isUpcoming || isNewRelease;
+                    const shouldShowBell = Boolean(isUpcoming || isNewRelease);
 
                     if (shouldShowBell) {
                       // 即将上映或新上映：显示铃铛图标（使用 reminded 状态）
@@ -1169,7 +1169,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
               {(() => {
                 // 🔥 修复：检查是否是"新上映"的内容
                 const isNewRelease = remarks && (remarks.includes('已上映') || remarks.includes('今日上映'));
-                const shouldShowBell = isUpcoming || isNewRelease;
+                const shouldShowBell = Boolean(isUpcoming || isNewRelease);
 
                 return shouldShowBell ? (
                   <BellRing
