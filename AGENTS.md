@@ -1,3 +1,7 @@
+# Agent 规则
+
+- 遇到不了解或不确定的知识（库的 API、框架行为、报错含义等），先联网搜索并核实后再动手，不要凭记忆猜测；优先查阅项目内文档（`docs/`、`node_modules/<包>/dist/docs/`）与官方资料。
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 # This is NOT the Next.js you know

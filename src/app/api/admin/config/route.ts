@@ -90,7 +90,10 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const newConfig: AdminConfig = await request.json();
+    const body = await request.json();
+    // 容错：若误把 GET 的 { Role, Config } 信封原样 POST 回来，解包为真实配置
+    const newConfig: AdminConfig =
+      body && body.Config && body.SiteConfig === undefined ? body.Config : body;
 
     // 保存新配置
     await db.saveAdminConfig(newConfig);
