@@ -86,6 +86,13 @@ export interface AdminConfig {
     is_adult?: boolean;
     type?: 'vod' | 'shortdrama'; // 视频源类型：vod=普通视频，shortdrama=短剧（系统会自动查找"短剧"分类）
     weight?: number; // 优先级权重：0-100，数字越大优先级越高，默认50。播放时先按权重排序，同权重再按测速结果
+    /** 源分类 → 本地 kind 映射（CATALOG_DECISIONS §15）。为空时按分类名关键词兜底推断，未列出的分类不入库 */
+    categories?: {
+      id: string;      // 源侧分类 ID（type_id）
+      name: string;    // 源侧分类名（展示与兜底匹配用）
+      kind: string;    // 本地 kind：movie|tv|anime|doc|short|adult，空串=按关键词兜底
+      enabled?: boolean; // false=该分类不入库；缺省视为 true
+    }[];
   }[];
   CustomCategories: {
     name?: string;

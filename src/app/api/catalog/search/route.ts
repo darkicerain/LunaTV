@@ -30,11 +30,27 @@ export async function GET(request: NextRequest) {
 
   const { searchParams } = new URL(request.url);
   const q = (searchParams.get('q') || searchParams.get('query') || '').trim();
-  if (!q) return NextResponse.json({ error: '缺少查询词' }, { status: 400 });
   const modeRaw = searchParams.get('mode');
-  const mode: Mode =
+  let mode: Mode =
     modeRaw === 'catalog' || modeRaw === 'live' ? modeRaw : 'mixed';
   const limit = Math.min(Math.max(Number(searchParams.get('limit')) || 20, 1), 50);
+  const offset = Math.max(0, Number(searchParams.get('offset')) || 0);
+
+  // 筛选参数（CATALOG_DECISIONS §15）：任一存在时走筛选检索
+  const filters = {
+    kind: searchParams.get('kind') || undefined,
+    actor: searchParams.get('actor') || undefined,
+    director: searchParams.get('director') || undefined,
+    tag: searchParams.get('tag') || undefined,
+    year: Number(searchParams.get('year')) || undefined,
+    yearFrom: Number(searchParams.get('year_from')) || undefined,
+    yearTo: Number(searchParams.get('year_to')) || undefined
+  };
+  const hasFilter = Boolean(
+    filters.kind || filters.actor || filters.director || filters.tag ||
+      filters.year || filters.yearFrom || filters.yearTo
+  );
+  if (!q && !hasFilter) return NextResponse.json({ error: '缺少查询词' }, { status: 400 });
 
   const store = getCatalogStore();
 
@@ -44,13 +60,19 @@ export async function GET(request: NextRequest) {
   if (store && mode !== 'live') {
     let hits: CatalogSearchHit[] = [];
     try {
-      hits = store.searchProfiles(q, limit);
+      hits = hasFilter
+        ? store.searchProfilesFiltered({ query: q, ...filters, limit, offset })
+        : offset === 0
+          ? store.searchProfiles(q, limit)
+          : [];
     } catch {
       hits = [];
     }
     catalogResults = catalogHitsToSearchResults(hits);
     for (const r of catalogResults) seen.add(`${r.source}|${r.id}`);
   }
+  // 带筛选时只走本地目录（演员/标签/年份筛选无法回源）
+  if (hasFilter) mode = 'catalog';
 
   // 2) live 回源
   let liveResults: SearchResult[] = [];

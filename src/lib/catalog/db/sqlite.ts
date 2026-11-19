@@ -13,7 +13,9 @@ import path from 'node:path';
 
 import { CATALOG_DDL_SQLITE } from './ddl.sqlite';
 import type { CandidateQuery, IMCatalogStoreApi } from './index';
+import { kindFromTypeName } from '../kinds';
 import { normalizeTitle,normVersion } from '../normalize';
+import { normPersonName,normTagName } from '../people';
 import type {
   CatalogExternalId,
   CatalogMember,
@@ -25,6 +27,7 @@ import type {
   IngestCandidate,
   IngestResult,
   NormalizedTitle,
+  ProfileFilterQuery,
   ResolveDecision,
   UserMediaRecord
 } from '../types';
@@ -141,6 +144,14 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       } catch {
         /* 列已存在 */
       }
+    }
+    // 索引迁移（幂等）：按年份检索（CATALOG_DECISIONS §15）
+    try {
+      this.db.exec(
+        `CREATE INDEX IF NOT EXISTS idx_cp_year ON catalog_profiles(year, state)`
+      );
+    } catch {
+      /* 索引已存在 */
     }
     const now = Date.now();
     this.setMeta('schema_version', '1');
@@ -291,10 +302,23 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       poster?: string;
       year?: number;
       typeName?: string;
+      actors?: string[];
+      directors?: string[];
+      genres?: string[];
     },
     metaSource: 'douban' | 'tmdb',
     ts: number
   ): Promise<boolean> {
+    // 演职人员与标签不受 meta_rank 仲裁限制（来源优先级只影响冲突时的覆盖，见 linkPeopleAndTags）
+    if (meta.actors?.length || meta.directors?.length || meta.genres?.length) {
+      await this.linkPeopleAndTags(
+        clusterId,
+        { actors: meta.actors, directors: meta.directors },
+        meta.genres ?? [],
+        metaSource,
+        ts
+      );
+    }
     const rank = metaRank(metaSource);
     const r = this.db
       .prepare(
@@ -320,6 +344,156 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         rank
       );
     return r.changes > 0;
+  }
+
+  /* ---------------- 人物 / 标签（CATALOG_DECISIONS §15） ---------------- */
+
+  /**
+   * 幂等写入档案的演职人员与标签。
+   * 人物/标签按 norm 全局去重；关系表的 source 记录"最后一次写入的来源"，
+   * 高优先级来源（douban>tmdb>cms）可覆盖低优先级，反之只补缺。
+   */
+  async linkPeopleAndTags(
+    clusterId: string,
+    people: { actors?: string[]; directors?: string[] },
+    tags: string[],
+    source: 'douban' | 'tmdb' | 'cms',
+    ts: number
+  ): Promise<void> {
+    const linkPerson = this.db.prepare(
+      `INSERT INTO catalog_cluster_people (cluster_id, person_id, role, source)
+       VALUES (?,?,?,?)
+       ON CONFLICT(cluster_id, person_id, role) DO UPDATE SET
+         source = CASE
+           WHEN excluded.source = 'douban' THEN 'douban'
+           WHEN excluded.source = 'tmdb' AND catalog_cluster_people.source = 'cms' THEN 'tmdb'
+           ELSE catalog_cluster_people.source END`
+    );
+    const upsertPerson = this.db.prepare(
+      `INSERT INTO catalog_people (person_id, name, norm_name, created_at)
+       VALUES (?,?,?,?) ON CONFLICT(norm_name) DO NOTHING`
+    );
+    const findPerson = this.db.prepare(
+      'SELECT person_id FROM catalog_people WHERE norm_name = ?'
+    );
+    const upsertTag = this.db.prepare(
+      `INSERT INTO catalog_tags (tag_id, name, norm_tag, created_at)
+       VALUES (?,?,?,?) ON CONFLICT(norm_tag) DO NOTHING`
+    );
+    const findTag = this.db.prepare('SELECT tag_id FROM catalog_tags WHERE norm_tag = ?');
+    const linkTag = this.db.prepare(
+      `INSERT INTO catalog_cluster_tags (cluster_id, tag_id, source)
+       VALUES (?,?,?)
+       ON CONFLICT(cluster_id, tag_id) DO UPDATE SET
+         source = CASE
+           WHEN excluded.source = 'douban' THEN 'douban'
+           WHEN excluded.source = 'tmdb' AND catalog_cluster_tags.source = 'cms' THEN 'tmdb'
+           ELSE catalog_cluster_tags.source END`
+    );
+
+    const bind = (names: string[] | undefined, role: 'actor' | 'director') => {
+      for (const raw of names ?? []) {
+        const name = String(raw).trim();
+        if (!name || name.length > 64) continue;
+        const normName = normPersonName(name);
+        if (!normName) continue;
+        upsertPerson.run(newId('pe'), name, normName, ts);
+        const found = findPerson.get(normName) as { person_id: string } | undefined;
+        if (!found) continue;
+        linkPerson.run(clusterId, found.person_id, role, source);
+      }
+    };
+    bind(people.actors, 'actor');
+    bind(people.directors, 'director');
+
+    for (const raw of tags) {
+      const name = String(raw).trim();
+      if (!name || name.length > 32) continue;
+      const normTag = normTagName(name);
+      if (!normTag) continue;
+      upsertTag.run(newId('tg'), name, normTag, ts);
+      const found = findTag.get(normTag) as { tag_id: string } | undefined;
+      if (!found) continue;
+      linkTag.run(clusterId, found.tag_id, source);
+    }
+  }
+
+  async findPersonId(normName: string): Promise<string | null> {
+    const row = this.db
+      .prepare('SELECT person_id FROM catalog_people WHERE norm_name = ?')
+      .get(normName) as { person_id: string } | undefined;
+    return row?.person_id ?? null;
+  }
+
+  async listClusterPeople(
+    clusterId: string
+  ): Promise<Array<{ name: string; role: string }>> {
+    const rows = this.db
+      .prepare(
+        `SELECT p.name, cp.role FROM catalog_cluster_people cp
+         JOIN catalog_people p ON p.person_id = cp.person_id
+         WHERE cp.cluster_id = ?
+         ORDER BY CASE cp.role WHEN 'director' THEN 0 ELSE 1 END, cp.rowid
+         LIMIT 60`
+      )
+      .all(clusterId) as Array<{ name: string; role: string }>;
+    return rows;
+  }
+
+  async listClusterTags(clusterId: string): Promise<string[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT t.name FROM catalog_cluster_tags ct
+         JOIN catalog_tags t ON t.tag_id = ct.tag_id
+         WHERE ct.cluster_id = ? LIMIT 40`
+      )
+      .all(clusterId) as Array<{ name: string }>;
+    return rows.map((r) => r.name);
+  }
+
+  /**
+   * 重跑分类任务用：按 cluster_id 游标分批取档案及其"代表成员"的源（用于查该源的分类映射）。
+   * 档案本身不记录 type_id，因此映射按分类名匹配为主（见 reclassify.ts）。
+   */
+  listProfilesForReclassify(
+    after: string,
+    limit: number
+  ): Array<{
+    cluster_id: string;
+    kind: string;
+    type_name: string | null;
+    type_id: string | null;
+    source_key: string | null;
+    meta_rank: number;
+  }> {
+    const cap = Math.max(1, Math.min(limit, 2000));
+    const rows = this.db
+      .prepare(
+        `SELECT p.cluster_id, p.kind, p.type_name, p.meta_rank,
+                (SELECT m.source_key FROM catalog_members m
+                 WHERE m.cluster_id = p.cluster_id AND m.state = 'active'
+                 ORDER BY m.has_ext_id DESC, m.hit_count DESC LIMIT 1) AS source_key
+         FROM catalog_profiles p
+         WHERE p.state = 'active' AND p.cluster_id > ?
+         ORDER BY p.cluster_id LIMIT ?`
+      )
+      .all(after, cap) as Array<{
+      cluster_id: string;
+      kind: string;
+      type_name: string | null;
+      meta_rank: number;
+      source_key: string | null;
+    }>;
+    return rows.map((r) => ({ ...r, type_id: null }));
+  }
+
+  async setProfileKind(clusterId: string, kind: string, ts: number): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE catalog_profiles SET kind = ?, updated_at = ?
+         WHERE cluster_id = ? AND state = 'active' AND meta_rank < 2`
+      )
+      .run(kind, ts, clusterId);
   }
 
   /** 列出缺少外部元数据的档案（默认只挑没有海报的，便于优先处理） */
@@ -550,7 +724,32 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       evidence.push('kind');
     }
 
+    // 演职人员交集（CATALOG_DECISIONS §15）：同名演员/导演越多，越可能是同一部作品
+    const overlap = this.personOverlap(c, p.cluster_id);
+    if (overlap > 0) {
+      score += Math.min(overlap * 0.08, 0.24);
+      evidence.push(`people:${overlap}`);
+    }
+
     return Math.min(score, 1);
+  }
+
+  /** 候选与档案共有的演员/导演数量（按 norm 名精确匹配） */
+  private personOverlap(c: IngestCandidate, clusterId: string): number {
+    const names = [...(c.actors ?? []), ...(c.directors ?? [])]
+      .map((n) => normPersonName(n))
+      .filter(Boolean);
+    if (names.length === 0) return 0;
+    const stmt = this.db.prepare(
+      `SELECT 1 FROM catalog_cluster_people cp
+       JOIN catalog_people pe ON pe.person_id = cp.person_id
+       WHERE cp.cluster_id = ? AND pe.norm_name = ? LIMIT 1`
+    );
+    let hit = 0;
+    for (const n of names.slice(0, 30)) {
+      if (stmt.get(clusterId, n)) hit++;
+    }
+    return hit;
   }
 
   private levelForScore(score: number): ResolveDecision['level'] {
@@ -696,14 +895,10 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   }
 
   private kindHint(c: IngestCandidate): string {
-    const t = `${c.typeName ?? ''}`.toLowerCase();
-    if (t.includes('电影')) return 'movie';
-    if (t.includes('动漫') || t.includes('动画') || t.includes('番剧')) return 'anime';
-    if (t.includes('综艺')) return 'doc';
-    if (t.includes('纪录')) return 'doc';
-    if (t.includes('短剧')) return 'short';
-    if (t.includes('电视') || t.includes('剧集')) return 'tv';
-    return '';
+    // 优先使用源分类→kind 的显式配置（同步时注入），否则关键词兜底
+    const assigned = `${c.kind ?? ''}`.trim();
+    if (assigned) return assigned;
+    return kindFromTypeName(c.typeName);
   }
 
   private kindConflict(c: IngestCandidate, p: CatalogProfile): boolean {
@@ -780,6 +975,17 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       miss_streak: 0,
       state: 'active'
     });
+
+    // CMS 侧的演员/导演（vod_actor/vod_director）也入库；不覆盖外部高优先级来源的标记
+    if (c.actors?.length || c.directors?.length) {
+      await this.linkPeopleAndTags(
+        clusterId,
+        { actors: c.actors, directors: c.directors },
+        [],
+        'cms',
+        now
+      );
+    }
 
     for (const ext of this.extIdsOf(c)) {
       await this.addExtId({
@@ -1161,6 +1367,195 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return hits.slice(0, cap);
   }
 
+  /**
+   * 按演员/导演/标签/年份/品类筛选档案（CATALOG_DECISIONS §15）。
+   * 所有条件 AND 组合；人物/标签先按 norm 精确定位，未命中则 LIKE 兜底（只取唯一前缀匹配，避免误伤）。
+   */
+  searchProfilesFiltered(q: ProfileFilterQuery): CatalogSearchHit[] {
+    const cap = Math.max(1, Math.min(q.limit ?? 24, 100));
+    const offset = Math.max(0, q.offset ?? 0);
+    const where: string[] = ["p.state = 'active'"];
+    const params: unknown[] = [];
+
+    if (q.kind) {
+      where.push('p.kind = ?');
+      params.push(q.kind);
+    }
+    if (q.year && q.year > 0) {
+      where.push('p.year = ?');
+      params.push(q.year);
+    }
+    if (q.yearFrom && q.yearFrom > 0) {
+      where.push('p.year >= ?');
+      params.push(q.yearFrom);
+    }
+    if (q.yearTo && q.yearTo > 0) {
+      where.push('p.year <= ?');
+      params.push(q.yearTo);
+    }
+
+    const join: string[] = [];
+    const personCond = (name: string, role: string | null): boolean => {
+      const norm = normPersonName(name);
+      if (!norm) return false;
+      const exact = this.db
+        .prepare(
+          `SELECT cp.cluster_id FROM catalog_cluster_people cp
+           JOIN catalog_people pe ON pe.person_id = cp.person_id
+           WHERE pe.norm_name = ?${role ? ' AND cp.role = ?' : ''} LIMIT 1`
+        )
+        .get(...(role ? [norm, role] : [norm])) as { cluster_id: string } | undefined;
+      if (exact) {
+        join.push(
+          `EXISTS (SELECT 1 FROM catalog_cluster_people cp
+            JOIN catalog_people pe ON pe.person_id = cp.person_id
+            WHERE cp.cluster_id = p.cluster_id AND pe.norm_name = ?${role ? ' AND cp.role = ?' : ''})`
+        );
+        params.push(...(role ? [norm, role] : [norm]));
+        return true;
+      }
+      const like = `%${norm.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+      join.push(
+        `EXISTS (SELECT 1 FROM catalog_cluster_people cp
+          JOIN catalog_people pe ON pe.person_id = cp.person_id
+          WHERE cp.cluster_id = p.cluster_id AND pe.norm_name LIKE ? ESCAPE '\\'${role ? ' AND cp.role = ?' : ''})`
+      );
+      params.push(...(role ? [like, role] : [like]));
+      return true;
+    };
+    if (q.actor) personCond(q.actor, 'actor');
+    if (q.director) personCond(q.director, 'director');
+
+    if (q.tag) {
+      const norm = normTagName(q.tag);
+      if (norm) {
+        const exact = this.db
+          .prepare(
+            `SELECT ct.cluster_id FROM catalog_cluster_tags ct
+             JOIN catalog_tags t ON t.tag_id = ct.tag_id
+             WHERE t.norm_tag = ? LIMIT 1`
+          )
+          .get(norm) as { cluster_id: string } | undefined;
+        if (exact) {
+          join.push(
+            `EXISTS (SELECT 1 FROM catalog_cluster_tags ct
+              JOIN catalog_tags t ON t.tag_id = ct.tag_id
+              WHERE ct.cluster_id = p.cluster_id AND t.norm_tag = ?)`
+          );
+          params.push(norm);
+        } else {
+          join.push(
+            `EXISTS (SELECT 1 FROM catalog_cluster_tags ct
+              JOIN catalog_tags t ON t.tag_id = ct.tag_id
+              WHERE ct.cluster_id = p.cluster_id AND t.norm_tag LIKE ? ESCAPE '\\')`
+          );
+          params.push(`%${norm.replace(/[%_]/g, (c) => `\\${c}`)}%`);
+        }
+      }
+    }
+
+    const kw = (q.query ?? '').trim();
+    if (kw) {
+      const norm = normalizeTitle(kw).normTitle;
+      const like = `%${kw.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+      where.push(
+        `(p.norm_title = ? OR p.norm_title LIKE ? ESCAPE '\\' OR p.canonical_title LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM catalog_title_index ti
+                     WHERE ti.cluster_id = p.cluster_id
+                       AND (ti.key_value = ? OR ti.key_value LIKE ? ESCAPE '\\')))`
+      );
+      params.push(norm, `${norm}%`, like, norm, `${norm}%`);
+    }
+
+    // 无任何筛选条件时不返回全库，避免误用
+    if (join.length === 0 && !kw && !q.kind && !q.year && !q.yearFrom && !q.yearTo) return [];
+
+    const sql = `SELECT p.cluster_id, p.canonical_title, p.norm_title, p.season_token, p.year,
+                        p.kind, p.type_name, p.poster, p.primary_ext_type, p.primary_ext_id,
+                        p.meta_source, p.meta_rank, p.member_count, p.hit_count, p.state
+                 FROM catalog_profiles p
+                 WHERE ${[...where, ...join].join(' AND ')}
+                 ORDER BY p.hit_count DESC, p.member_count DESC, p.updated_at DESC
+                 LIMIT ? OFFSET ?`;
+    const rows = this.db.prepare(sql).all(...params, cap, offset) as ProfileSearchRow[];
+    const hits = this.buildHits(rows);
+    hits.sort((a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount);
+    return hits;
+  }
+
+  private buildHits(rows: ProfileSearchRow[]): CatalogSearchHit[] {
+    const memberStmt = this.db.prepare(
+      `SELECT source_key, vod_id, raw_title, remarks FROM catalog_members
+       WHERE cluster_id = ? AND state = 'active'
+       ORDER BY has_ext_id DESC, hit_count DESC LIMIT 50`
+    );
+    const hits: CatalogSearchHit[] = [];
+    for (const p of rows) {
+      const members = memberStmt.all(p.cluster_id) as CatalogSearchHit['members'];
+      if (members.length === 0) continue;
+      hits.push({
+        clusterId: p.cluster_id,
+        title: p.canonical_title,
+        seasonToken: p.season_token,
+        year: p.year,
+        kind: p.kind,
+        typeName: p.type_name,
+        poster: p.poster,
+        primaryExtType: p.primary_ext_type,
+        primaryExtId: p.primary_ext_id,
+        metaSource: p.meta_source,
+        metaRank: p.meta_rank,
+        memberCount: p.member_count,
+        hitCount: p.hit_count,
+        state: p.state,
+        members
+      });
+    }
+    return hits;
+  }
+
+  /** 人物名自动补全（按关联档案数排序） */
+  listPersonSuggestions(prefix: string, limit = 10): Array<{ name: string; count: number }> {
+    const p = normPersonName(prefix);
+    if (!p) return [];
+    const cap = Math.max(1, Math.min(limit, 30));
+    const rows = this.db
+      .prepare(
+        `SELECT pe.name, COUNT(cp.cluster_id) AS count
+         FROM catalog_people pe
+         JOIN catalog_cluster_people cp ON cp.person_id = pe.person_id
+         JOIN catalog_profiles p ON p.cluster_id = cp.cluster_id AND p.state = 'active'
+         WHERE pe.norm_name LIKE ? ESCAPE '\\'
+         GROUP BY pe.person_id ORDER BY count DESC, pe.name LIMIT ?`
+      )
+      .all(`${p.replace(/[%_]/g, (c) => `\\${c}`)}%`, cap) as Array<{
+      name: string;
+      count: number;
+    }>;
+    return rows;
+  }
+
+  /** 标签自动补全（按关联档案数排序） */
+  listTagSuggestions(prefix: string, limit = 10): Array<{ name: string; count: number }> {
+    const p = normTagName(prefix);
+    if (!p) return [];
+    const cap = Math.max(1, Math.min(limit, 50));
+    const rows = this.db
+      .prepare(
+        `SELECT t.name, COUNT(ct.cluster_id) AS count
+         FROM catalog_tags t
+         JOIN catalog_cluster_tags ct ON ct.tag_id = t.tag_id
+         JOIN catalog_profiles p ON p.cluster_id = ct.cluster_id AND p.state = 'active'
+         WHERE t.norm_tag LIKE ? ESCAPE '\\'
+         GROUP BY t.tag_id ORDER BY count DESC, t.name LIMIT ?`
+      )
+      .all(`${p.replace(/[%_]/g, (c) => `\\${c}`)}%`, cap) as Array<{
+      name: string;
+      count: number;
+    }>;
+    return rows;
+  }
+
   /* ---------------- 用户记录 ---------------- */
 
   async upsertUserRecord(r: UserMediaRecord): Promise<void> {
@@ -1279,6 +1674,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       externalIds: count('SELECT COUNT(*) AS c FROM catalog_external_ids'),
       aliases: count('SELECT COUNT(*) AS c FROM catalog_aliases'),
       pendingReviews: count("SELECT COUNT(*) AS c FROM catalog_review_queue WHERE status = 'pending'"),
+      people: count('SELECT COUNT(*) AS c FROM catalog_people'),
+      tags: count('SELECT COUNT(*) AS c FROM catalog_tags'),
       sources: this.db.prepare('SELECT * FROM catalog_source_state').all() as CatalogSourceState[],
       normVersion: normMeta ? Number.parseInt(normMeta, 10) : normVersion(),
       builtAt: built ? Number.parseInt(built, 10) : undefined

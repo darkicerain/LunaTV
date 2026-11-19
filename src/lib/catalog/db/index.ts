@@ -16,6 +16,7 @@ import type {
   CatalogStats,
   IngestCandidate,
   IngestResult,
+  ProfileFilterQuery,
   ResolveDecision,
   UserMediaRecord
 } from '../types';
@@ -68,10 +69,40 @@ export interface IMCatalogStoreApi {
       poster?: string;
       year?: number;
       typeName?: string;
+      actors?: string[];
+      directors?: string[];
+      genres?: string[];
     },
     metaSource: 'douban' | 'tmdb',
     ts: number
   ): Promise<boolean>;
+
+  /* ---------- 人物 / 标签（CATALOG_DECISIONS §15） ---------- */
+  /** 幂等写入档案的演职人员与标签；按 norm 去重，低优先级来源不覆盖高优先级 */
+  linkPeopleAndTags(
+    clusterId: string,
+    people: { actors?: string[]; directors?: string[] },
+    tags: string[],
+    source: 'douban' | 'tmdb' | 'cms',
+    ts: number
+  ): Promise<void>;
+  findPersonId(normName: string): Promise<string | null>;
+  listClusterPeople(clusterId: string): Promise<Array<{ name: string; role: string }>>;
+  listClusterTags(clusterId: string): Promise<string[]>;
+
+  /* ---------- 重跑分类（reclassify.ts） ---------- */
+  listProfilesForReclassify(
+    after: string,
+    limit: number
+  ): Array<{
+    cluster_id: string;
+    kind: string;
+    type_name: string | null;
+    type_id: string | null;
+    source_key: string | null;
+    meta_rank: number;
+  }>;
+  setProfileKind(clusterId: string, kind: string, ts: number): Promise<void>;
 
   /** 列出缺少外部元数据的档案（供批量充实任务使用） */
   listProfilesNeedingMeta(limit: number, onlyMissingPoster: boolean): Promise<CatalogProfile[]>;
@@ -160,6 +191,9 @@ export interface IMCatalogStoreApi {
 
   /* ---------- 档案检索（只读） ---------- */
   searchProfiles(query: string, limit?: number): CatalogSearchHit[];
+  searchProfilesFiltered(q: ProfileFilterQuery): CatalogSearchHit[];
+  listPersonSuggestions(prefix: string, limit?: number): Array<{ name: string; count: number }>;
+  listTagSuggestions(prefix: string, limit?: number): Array<{ name: string; count: number }>;
 
   /* ---------- 成员衰减（P4） ---------- */
   decayMembers(

@@ -42,6 +42,7 @@ export async function getSiteRuntimeConfig(): Promise<SiteRuntimeConfig> {
   let embyEnabled = false;
   let videoProxyEnabled = false;
   let videoProxyUrl = '';
+  let showAdultContent = false;
   let customCategories = [] as CustomCategory[];
 
   if (storageType !== 'localstorage') {
@@ -73,6 +74,7 @@ export async function getSiteRuntimeConfig(): Promise<SiteRuntimeConfig> {
     );
     videoProxyEnabled = config.VideoProxyConfig?.enabled ?? false;
     videoProxyUrl = config.VideoProxyConfig?.proxyUrl || '';
+    showAdultContent = !!config.SiteConfig.ShowAdultContent;
   }
 
   const runtimeConfig = {
@@ -87,6 +89,8 @@ export async function getSiteRuntimeConfig(): Promise<SiteRuntimeConfig> {
     CUSTOM_CATEGORIES: customCategories,
     FLUID_SEARCH: fluidSearch,
     ENABLE_WEB_LIVE: enableWebLive,
+    // 站点级成人内容开关：前台导航据此显示"成人"入口（CATALOG_DECISIONS §15）
+    SHOW_ADULT_CONTENT: showAdultContent,
     CUSTOM_AD_FILTER_VERSION: customAdFilterVersion,
     AI_RECOMMEND_ENABLED: aiRecommendEnabled,
     EMBY_ENABLED: embyEnabled,

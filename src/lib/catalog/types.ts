@@ -154,6 +154,11 @@ export interface IngestCandidate {
   doubanId?: string | number;
   tmdbId?: string | number;
   episodeGroupCount?: number;
+  /** 由源分类→本地 kind 映射得到的品类（配置优先）。空则由 kindHint 关键词兜底推断 */
+  kind?: string;
+  /** 演职人员（来自源数据或详情），用于演员/导演入库与判重打分 */
+  actors?: string[];
+  directors?: string[];
 }
 
 /** 判重决策结果（§4：L0-L5） */
@@ -221,6 +226,28 @@ export interface CatalogSearchHit {
   }>;
 }
 
+/** 档案筛选检索（演员/导演/标签/年份/品类）见 CATALOG_DECISIONS §15 */
+export interface ProfileFilterQuery {
+  /** 关键词（标题/别名），可空 */
+  query?: string;
+  /** 品类过滤（movie/tv/anime/doc/short/adult），可空 */
+  kind?: string;
+  /** 演员名（精确 norm 匹配优先，其次 LIKE） */
+  actor?: string;
+  /** 导演名 */
+  director?: string;
+  /** 标签名 */
+  tag?: string;
+  /** 年份（精确） */
+  year?: number;
+  /** 年份下限 */
+  yearFrom?: number;
+  /** 年份上限 */
+  yearTo?: number;
+  limit?: number;
+  offset?: number;
+}
+
 /** 目录统计（管理页/健康检查用） */
 export interface CatalogStats {
   enabled: boolean;
@@ -234,4 +261,6 @@ export interface CatalogStats {
   sources: CatalogSourceState[];
   normVersion: number;
   builtAt?: number;
+  people?: number;
+  tags?: number;
 }

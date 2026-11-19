@@ -12,6 +12,8 @@ export interface ApiSite {
   api: string;
   name: string;
   detail?: string;
+  /** 源分类 → 本地 kind 映射（仅目录同步使用；见 CATALOG_DECISIONS §15） */
+  categories?: Array<{ id: string; name: string; kind: string; enabled?: boolean }>;
 }
 
 export interface LiveCfg {

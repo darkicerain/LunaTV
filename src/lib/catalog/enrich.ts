@@ -19,6 +19,9 @@ export interface EnrichMeta {
   poster?: string;
   year?: number;
   typeName?: string;
+  actors?: string[];
+  directors?: string[];
+  genres?: string[];
 }
 
 async function fetchJsonWithTimeout(
@@ -52,11 +55,21 @@ export async function fetchDoubanMeta(doubanId: string): Promise<EnrichMeta | nu
     );
     if (!data?.title) continue;
     const year = Number.parseInt(String(data.year || data.pubdate?.[0] || ''), 10);
+    const names = (arr: any): string[] =>
+      Array.isArray(arr)
+        ? arr.map((x: any) => String(x?.name ?? '')).filter(Boolean)
+        : [];
+    const genres = Array.isArray(data.genres)
+      ? data.genres.map((g: any) => String(g ?? '')).filter(Boolean)
+      : [];
     return {
       canonicalTitle: String(data.title),
       poster: data.pic?.large || data.pic?.normal || undefined,
       year: Number.isFinite(year) ? year : undefined,
-      typeName: Array.isArray(data.genres) ? data.genres.join('/') : undefined
+      typeName: genres.length ? genres.join('/') : undefined,
+      genres: genres.length ? genres : undefined,
+      actors: names(data.actors).slice(0, 30),
+      directors: names(data.directors).slice(0, 10)
     };
   }
   return null;
@@ -81,14 +94,35 @@ export async function fetchTmdbMeta(tmdbId: string, apiKey: string): Promise<Enr
   if (!source?.id) return null;
   const dateStr = String(source.release_date || source.first_air_date || '');
   const year = Number.parseInt(dateStr.slice(0, 4), 10);
-  const genres = Array.isArray(source.genres)
-    ? source.genres.map((g: any) => g.name).join('/')
-    : undefined;
+  const genreNames = Array.isArray(source.genres)
+    ? source.genres.map((g: any) => String(g?.name ?? '')).filter(Boolean)
+    : [];
+  const genres = genreNames.length ? genreNames.join('/') : undefined;
+  // credits 需要单独接口；失败时降级为无演职人员
+  const credits = await fetchJsonWithTimeout(
+    `https://api.themoviedb.org/3/${source.id === movie?.id ? 'movie' : 'tv'}/${encodeURIComponent(String(source.id))}/credits?api_key=${encodeURIComponent(apiKey)}&language=${lang}`,
+    10000,
+    { 'User-Agent': DEFAULT_USER_AGENT }
+  );
+  const cast = Array.isArray(credits?.cast) ? credits.cast : [];
+  const crew = Array.isArray(credits?.crew) ? credits.crew : [];
+  const directors = crew
+    .filter((c: any) => c?.job === 'Director')
+    .map((c: any) => String(c?.name ?? ''))
+    .filter(Boolean)
+    .slice(0, 10);
+  const actors = cast
+    .map((c: any) => String(c?.name ?? ''))
+    .filter(Boolean)
+    .slice(0, 30);
   return {
     canonicalTitle: String(source.title || source.name || ''),
     poster: source.poster_path ? `https://image.tmdb.org/t/p/w500${source.poster_path}` : undefined,
     year: Number.isFinite(year) ? year : undefined,
-    typeName: genres || undefined
+    typeName: genres || undefined,
+    genres: genreNames.length ? genreNames : undefined,
+    actors: actors.length ? actors : undefined,
+    directors: directors.length ? directors : undefined
   };
 }
 

@@ -164,5 +164,44 @@ export const CATALOG_DDL_SQLITE: string[] = [
   cluster_id TEXT NOT NULL,
   resolved   INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
-)`
+)`,
+
+  // 12) 人物（演员/导演），按 norm_name 全局去重（决策 §15）
+  `CREATE TABLE IF NOT EXISTS catalog_people (
+  person_id  TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  norm_name  TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (norm_name)
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_cp_people_name ON catalog_people(norm_name)`,
+
+  // 13) 档案 ↔ 人物（role: actor|director，source: douban|tmdb|cms 优先级最高的写入方）
+  `CREATE TABLE IF NOT EXISTS catalog_cluster_people (
+  cluster_id TEXT NOT NULL REFERENCES catalog_profiles(cluster_id) ON DELETE CASCADE,
+  person_id  TEXT NOT NULL REFERENCES catalog_people(person_id) ON DELETE CASCADE,
+  role       TEXT NOT NULL,
+  source     TEXT NOT NULL DEFAULT 'cms',
+  PRIMARY KEY (cluster_id, person_id, role)
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_ccp_person ON catalog_cluster_people(person_id, role)`,
+
+  // 14) 标签（类型/题材），按 norm_tag 全局去重
+  `CREATE TABLE IF NOT EXISTS catalog_tags (
+  tag_id     TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  norm_tag   TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (norm_tag)
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_ct_tag ON catalog_tags(norm_tag)`,
+
+  // 15) 档案 ↔ 标签
+  `CREATE TABLE IF NOT EXISTS catalog_cluster_tags (
+  cluster_id TEXT NOT NULL REFERENCES catalog_profiles(cluster_id) ON DELETE CASCADE,
+  tag_id     TEXT NOT NULL REFERENCES catalog_tags(tag_id) ON DELETE CASCADE,
+  source     TEXT NOT NULL DEFAULT 'cms',
+  PRIMARY KEY (cluster_id, tag_id)
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_cct_tag ON catalog_cluster_tags(tag_id)`
 ];

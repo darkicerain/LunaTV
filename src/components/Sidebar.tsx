@@ -174,6 +174,20 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
         },
       ]);
     }
+    // 成人入口：站点级开关开启时显示（走本地目录，/browse?kind=adult）
+    if (runtimeConfig?.SHOW_ADULT_CONTENT) {
+      setMenuItems((prevItems) => {
+        if (prevItems.some((i) => i.href === '/browse?kind=adult')) return prevItems;
+        return [
+          ...prevItems,
+          {
+            icon: Star,
+            label: '成人',
+            href: '/browse?kind=adult',
+          },
+        ];
+      });
+    }
   }, []);
 
   return (

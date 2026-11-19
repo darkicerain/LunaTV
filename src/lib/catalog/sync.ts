@@ -11,6 +11,8 @@ import { API_CONFIG } from '@/lib/config';
 
 import { CAT_KEYS,getCatalogCache } from './cache';
 import { getCatalogStore } from './db';
+import { kindFromTypeName } from './kinds';
+import { splitPersonList } from './people';
 import type { CatalogSourceState, IngestCandidate } from './types';
 
 const PAGE_TIMEOUT_MS = 15000;
@@ -34,6 +36,8 @@ interface ListItem {
   typeName: string;
   remarks: string;
   doubanId?: number;
+  actors?: string[];
+  directors?: string[];
 }
 
 export interface SyncOptions {
@@ -92,7 +96,9 @@ function parseList(data: any, fallbackPage: number): { items: ListItem[]; meta: 
       year: String(r.vod_year ?? r.year ?? ''),
       typeName: String(r.type_name ?? ''),
       remarks: String(r.vod_remarks ?? r.remarks ?? ''),
-      doubanId: Number(r.vod_douban_id ?? r.douban_id ?? 0) || undefined
+      doubanId: Number(r.vod_douban_id ?? r.douban_id ?? 0) || undefined,
+      actors: splitPersonList(r.vod_actor),
+      directors: splitPersonList(r.vod_director)
     }))
     .filter((r: ListItem) => r.vodId && r.title);
   return {
@@ -105,6 +111,26 @@ function parseList(data: any, fallbackPage: number): { items: ListItem[]; meta: 
   };
 }
 
+/**
+ * 返回 type_name → 本地 kind 的解析函数：
+ * 优先当前遍历分类（t.id）在源配置里显式映射的 kind，其次按分类名匹配映射，
+ * 再退回源侧回传的 type_name 关键词兜底。
+ */
+function kindResolverFor(
+  site: ApiSite,
+  t: { id: string; name: string } | null
+): (itemTypeName?: string) => string {
+  const mapping = Array.isArray(site.categories) ? site.categories : [];
+  const exact = t ? mapping.find((x) => x.id === t.id) : undefined;
+  return (itemTypeName) => {
+    if (exact?.kind) return exact.kind;
+    const name = itemTypeName ?? t?.name;
+    const byName = name ? mapping.find((x) => x.name === name) : undefined;
+    if (byName?.kind) return byName.kind;
+    return kindFromTypeName(name);
+  };
+}
+
 function candidateFromItem(apiKey: string, it: ListItem): IngestCandidate {
   return {
     sourceKey: apiKey,
@@ -114,7 +140,9 @@ function candidateFromItem(apiKey: string, it: ListItem): IngestCandidate {
     typeName: it.typeName,
     remarks: it.remarks,
     poster: it.poster,
-    doubanId: it.doubanId
+    doubanId: it.doubanId,
+    actors: it.actors,
+    directors: it.directors
   };
 }
 
@@ -191,7 +219,18 @@ export async function syncSource(
   state.last_status = 'running';
   await store.saveSourceState(state);
 
-  const types = await discoverTypes(site);
+  const allTypes = await discoverTypes(site);
+  // 按源配置的分类映射过滤：enabled=false 的分类不入库（CATALOG_DECISIONS §15）。
+  // 未配置 categories 时全部入库（保持旧行为）；配置了映射但未列出的分类也不入库。
+  const mapping = site.categories;
+  const types =
+    Array.isArray(mapping) && mapping.length > 0
+      ? allTypes.filter((t) => {
+          if (t === null) return true;
+          const m = mapping.find((c) => c.id === t.id || c.name === t.name);
+          return m ? m.enabled !== false : false;
+        })
+      : allTypes;
   // 游标定位：找到当前类型与续跑页
   let typeIdx = types.findIndex(
     (t) => (t === null ? state.cursor_type === null : t.id === state.cursor_type)
@@ -241,9 +280,13 @@ export async function syncSource(
       }
 
       const { items, meta } = parseList(data, page);
+      const kindFor = kindResolverFor(site, t);
       for (const it of items) {
         try {
-          const res = await store.ingest(candidateFromItem(site.key, it));
+          const c = candidateFromItem(site.key, it);
+          const k = kindFor(it.typeName);
+          if (k) c.kind = k;
+          const res = await store.ingest(c);
           if (res.clusterId) ingested++;
         } catch {
           /* 单条失败不中断 */

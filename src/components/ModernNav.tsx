@@ -134,6 +134,22 @@ export default function ModernNav({ showAIButton = false, onAIButtonClick }: Mod
       if (index > -1) newItems.splice(index, 1);
     }
 
+    // 成人 - 根据站点级 SHOW_ADULT_CONTENT 动态控制（/browse?kind=adult，走本地目录）
+    const adultHref = '/browse?kind=adult';
+    const hasAdultInMenu = newItems.some((item) => item.href === adultHref);
+    if (runtimeConfig?.SHOW_ADULT_CONTENT && !hasAdultInMenu) {
+      newItems.push({
+        icon: Sparkles,
+        label: '成人',
+        href: adultHref,
+        color: 'text-rose-600',
+        gradient: 'from-rose-500 to-red-500',
+      });
+    } else if (!runtimeConfig?.SHOW_ADULT_CONTENT && hasAdultInMenu) {
+      const index = newItems.findIndex((item) => item.href === adultHref);
+      if (index > -1) newItems.splice(index, 1);
+    }
+
     if (runtimeConfig?.CUSTOM_CATEGORIES?.length > 0 && !newItems.some(item => item.href === '/douban?type=custom')) {
       newItems.push({
         icon: Star,
