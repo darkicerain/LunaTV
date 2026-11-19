@@ -394,6 +394,13 @@ export function clearConfigCache(): void {
 }
 
 export async function configSelfCheck(adminConfig: AdminConfig): Promise<AdminConfig> {
+  // 规范化播放源 URL：剥离 api 上的 ac= 参数，避免与各处拼接的 ?ac=videolist 冲突
+  if (Array.isArray(adminConfig.SourceConfig)) {
+    adminConfig.SourceConfig = adminConfig.SourceConfig.map(
+      (s) => sanitizeApiSite(s) as (typeof adminConfig.SourceConfig)[number]
+    );
+  }
+
   // 确保必要的属性存在和初始化
   if (!adminConfig.UserConfig) {
     adminConfig.UserConfig = { AllowRegister: true, Users: [] };
@@ -688,18 +695,58 @@ export async function getCacheTime(): Promise<number> {
   return config.SiteConfig.SiteInterfaceCacheTime || 7200;
 }
 
+/**
+ * 源 api 常被填成带查询串的完整端点（如 …provide/vod/?ac=list），与各处直接拼接的
+ * `?ac=videolist&wd=` 会构成 `?ac=list?ac=videolist` 双查询串；采集 CMS 只认第一个
+ * ac=，于是返回不含播放链的列表数据，前台搜索/播放全部落空。这里预先剥离 ac 参数。
+ */
+export function normalizeApiBase(apiUrl: string): string {
+  try {
+    const u = new URL(apiUrl);
+    u.searchParams.delete('ac');
+    const q = u.searchParams.toString();
+    u.search = q ? `?${q}` : '';
+    return u.href;
+  } catch {
+    // 非标准 URL（极少数源），退化为删除 ac= 片段的粗处理
+    return apiUrl.replace(/([?&])ac=[^&]*&?/g, (_m, sep) => sep).replace(/[?&]$/, '');
+  }
+}
+
+/**
+ * 规范化单个源：清理 api 上的 ac 参数；detail 若被填成 API 端点（含 ac=detail）
+ * 而不是站点根地址，则视为无效并丢弃，让详情走 api 通道路径。
+ */
+function sanitizeApiSite(site: ApiSite): ApiSite {
+  let changed = false;
+  const api = normalizeApiBase(site.api);
+  if (api !== site.api) changed = true;
+
+  let detail = site.detail;
+  if (detail && /ac=detail/.test(detail)) {
+    detail = undefined;
+    changed = true;
+  }
+
+  if (!changed) return site;
+  return { ...site, api, ...(detail !== undefined ? { detail } : { detail: undefined }) };
+}
+
 // Helper function to apply VideoProxyConfig to API sites
 function applyVideoProxy(sites: ApiSite[], config: AdminConfig): ApiSite[] {
   const proxyConfig = config.VideoProxyConfig;
 
+  // 无论是否启用代理，都先规范化 api/detail 基址
+  const normalized = sites.map(sanitizeApiSite);
+
   // If proxy is not enabled, return sites as-is
   if (!proxyConfig?.enabled || !proxyConfig.proxyUrl) {
-    return sites;
+    return normalized;
   }
 
   const proxyBaseUrl = proxyConfig.proxyUrl.replace(/\/$/, ''); // Remove trailing slash
 
-  return sites.map(source => {
+  return normalized.map(source => {
     // Extract real API URL (remove old proxy if exists)
     let realApiUrl = source.api;
     const urlMatch = source.api.match(/[?&]url=([^&]+)/);
