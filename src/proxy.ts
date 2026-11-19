@@ -273,6 +273,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // 普通观看免登录：浏览类页面与其依赖的只读 API 直接放行（GET only）。
+  // 游客的播放记录/收藏/搜索历史由前端存到浏览器本地（见 db.client.ts）。
+  if (request.method === 'GET' && isGuestBrowseAllowed(pathname)) {
+    return NextResponse.next();
+  }
+
   return handleAuthentication(request, pathname);
 }
 
@@ -433,6 +439,47 @@ function handleAuthFailure(
   return NextResponse.redirect(loginUrl);
 }
 
+/**
+ * 免登录浏览白名单（仅 GET）：浏览类页面 + 播放链路依赖的只读 API。
+ * 游客数据（播放记录/收藏/搜索历史）只存浏览器本地，不参与服务端。
+ * 需要用户身份的接口（emby 源、网盘、个人记录等）仍在各自 handler 内返回 401。
+ */
+const GUEST_BROWSABLE_PAGES = [
+  '/',
+  '/search',
+  '/play',
+  '/douban',
+  '/shortdrama',
+  '/live',
+  '/emby',
+  '/release-calendar',
+];
+const GUEST_BROWSABLE_APIS = [
+  '/api/detail',
+  '/api/search', // 含 /api/search/ws、suggestions 等子路径
+  '/api/catalog/',
+  '/api/douban/',
+  '/api/tmdb/',
+  '/api/image-proxy',
+  '/api/video-proxy',
+  '/api/source-weights',
+  '/api/ad-filter',
+  '/api/shortdrama/',
+  '/api/bilibili/',
+  '/api/youtube/',
+  '/api/acg/',
+  '/api/release-calendar',
+  '/api/server-hub',
+];
+
+function isGuestBrowseAllowed(pathname: string): boolean {
+  if (pathname === '/' ) return true;
+  if (GUEST_BROWSABLE_PAGES.some((p) => p !== '/' && pathname.startsWith(p))) {
+    return true;
+  }
+  return GUEST_BROWSABLE_APIS.some((p) => pathname.startsWith(p));
+}
+
 // 判断是否需要跳过认证的路径
 function shouldSkipAuth(pathname: string): boolean {
   const skipPaths = [
@@ -444,7 +491,7 @@ function shouldSkipAuth(pathname: string): boolean {
     '/logo.png',
     '/screenshot.png',
     '/api/telegram/', // Telegram API 端点
-    '/api/cache/', // 缓存 API 端点（内部使用，无需认证）
+    '/api/cache', // 缓存 API 端点（内部使用，无需认证）
     '/api/client-log', // 客户端日志收集端点（无需认证）
   ];
 

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import { getAuthInfoFromCookie } from '@/lib/auth';
 import { listClusterSources } from '@/lib/catalog/cluster';
 import { getCatalogStore } from '@/lib/catalog/db';
 
@@ -16,10 +15,7 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ clusterId: string }> }
 ) {
-  const authInfo = getAuthInfoFromCookie(request);
-  if (!authInfo?.username) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  // 免登录观看：目录查询对游客开放
   const store = getCatalogStore();
   if (!store) return NextResponse.json({ enabled: false });
 

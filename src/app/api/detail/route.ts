@@ -15,23 +15,16 @@ export async function GET(request: NextRequest) {
   resetDbQueryCount();
 
   const authInfo = getAuthInfoFromCookie(request);
-  if (!authInfo || !authInfo.username) {
-    const errorResponse = { error: 'Unauthorized' };
-    const errorSize = Buffer.byteLength(JSON.stringify(errorResponse), 'utf8');
-
-    recordRequest({
-      timestamp: startTime,
-      method: 'GET',
-      path: '/api/detail',
-      statusCode: 401,
-      duration: Date.now() - startTime,
-      memoryUsed: (process.memoryUsage().heapUsed - startMemory) / 1024 / 1024,
-      dbQueries: getDbQueryCount(),
-      requestSize: 0,
-      responseSize: errorSize,
-    });
-
-    return NextResponse.json(errorResponse, { status: 401 });
+  // 游客可播放普通 CMS 源（免登录观看）；Emby 源依赖用户配置，仍需登录。
+  const isGuest = !authInfo || !authInfo.username;
+  if (isGuest) {
+    const src = new URL(request.url).searchParams.get('source') || '';
+    if (src === 'emby' || src.startsWith('emby_')) {
+      return NextResponse.json(
+        { error: 'Emby 源需要登录', code: 'guest_not_allowed' },
+        { status: 401 }
+      );
+    }
   }
 
   const { searchParams } = new URL(request.url);
@@ -90,8 +83,8 @@ export async function GET(request: NextRequest) {
       }
 
       // 获取客户端 - 使用用户配置
-      const client = await embyManager.getClientForUser(authInfo.username, embyKey);
-      const sources = await embyManager.getEnabledSourcesForUser(authInfo.username);
+      const client = await embyManager.getClientForUser(authInfo?.username || '', embyKey);
+      const sources = await embyManager.getEnabledSourcesForUser(authInfo?.username || '');
       const sourceConfig = sources.find(s => s.key === embyKey);
       const sourceName = sourceConfig?.name || 'Emby';
 
@@ -243,7 +236,7 @@ export async function GET(request: NextRequest) {
     }
 
     // 处理普通 API 站点
-    const apiSites = await getAvailableApiSites(authInfo.username);
+    const apiSites = await getAvailableApiSites(authInfo?.username);
     const apiSite = apiSites.find((site) => site.key === sourceCode);
 
     if (!apiSite) {
