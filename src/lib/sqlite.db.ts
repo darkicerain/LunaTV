@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 import { createHash } from 'crypto';
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 
 // node:sqlite is only available in Node.js 22.5+; dynamic require avoids
@@ -33,8 +34,10 @@ export class SqliteStorage implements IStorage {
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSync };
+    // node:sqlite 延迟到运行时加载，并用 createRequire 的 require 绕过
+    // Turbopack 的静态分析（直接 require('node:sqlite') 在 dev 下无法解析）。
+    const runtimeRequire = createRequire(path.resolve(process.cwd(), 'noop.js'));
+    const { DatabaseSync } = runtimeRequire('node:sqlite') as { DatabaseSync: new (path: string) => DatabaseSync };
 
     const isBuild = process.env.IS_BUILD_PHASE === 'true';
 
@@ -1235,6 +1238,59 @@ export class SqliteStorage implements IStorage {
         loginMeta?.device ?? (row?.last_login_device ?? null),
         loginMeta?.browser ?? (row?.last_login_browser ?? null),
         loginMeta?.os ?? (row?.last_login_os ?? null),
+      );
+  }
+
+  // ==================== 数据迁移辅助（V1 密码 / 登录统计直读直写）====================
+
+  async getUserV1Password(userName: string): Promise<string | null> {
+    const row = this.db
+      .prepare('SELECT password_hash FROM users WHERE username = ?')
+      .get(userName) as { password_hash: string } | undefined;
+    return row ? row.password_hash : null;
+  }
+
+  async deleteV1Password(userName: string): Promise<void> {
+    this.db.prepare('DELETE FROM users WHERE username = ?').run(userName);
+  }
+
+  async getUserLoginStats(userName: string): Promise<any | null> {
+    const row = this.db
+      .prepare('SELECT * FROM login_stats WHERE username = ?')
+      .get(userName) as any;
+    if (!row) return null;
+    return {
+      loginCount: row.login_count || 0,
+      firstLoginTime: row.first_login_time || 0,
+      lastLoginTime: row.last_login_time || 0,
+      lastLoginDate: row.last_login_date || row.last_login_time || 0,
+      lastLoginIp: row.last_login_ip ?? undefined,
+      lastLoginLocation: row.last_login_location ?? undefined,
+      lastLoginDevice: row.last_login_device ?? undefined,
+      lastLoginBrowser: row.last_login_browser ?? undefined,
+      lastLoginOs: row.last_login_os ?? undefined,
+    };
+  }
+
+  async setUserLoginStats(userName: string, stats: any): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO login_stats
+         (username, login_count, first_login_time, last_login_time, last_login_date,
+          last_login_ip, last_login_location, last_login_device, last_login_browser, last_login_os)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        userName,
+        stats?.loginCount || 0,
+        stats?.firstLoginTime || null,
+        stats?.lastLoginTime || null,
+        stats?.lastLoginDate || stats?.lastLoginTime || null,
+        stats?.lastLoginIp ?? null,
+        stats?.lastLoginLocation ?? null,
+        stats?.lastLoginDevice ?? null,
+        stats?.lastLoginBrowser ?? null,
+        stats?.lastLoginOs ?? null,
       );
   }
 

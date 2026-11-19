@@ -3,6 +3,7 @@ import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
 import { recordRequest } from '@/lib/performance-monitor';
 import { db } from '@/lib/db';
 import { isVideoCached } from '@/lib/video-cache';
+import { getServerCacheType } from '@/lib/storage-config';
 
 /**
  * 刷新过期的 Douban trailer URL
@@ -297,7 +298,7 @@ export async function GET(request: Request) {
 
     // 🔥 强制刷新时，先检查视频文件缓存（12小时）
     // 使用豆瓣影片 ID 检查，确保能找到缓存的视频文件
-    const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE;
+    const storageType = getServerCacheType();
     if (storageType === 'kvrocks') {
       try {
         // 使用豆瓣影片 ID 检查视频文件缓存
@@ -383,7 +384,7 @@ export async function GET(request: Request) {
     await clearCache(id);
   } else {
     // 1. 优先检查视频文件缓存（本地文件最可靠）
-    const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE;
+    const storageType = getServerCacheType();
     if (storageType === 'kvrocks') {
       try {
         const videoFileExists = await isVideoCached('', id);

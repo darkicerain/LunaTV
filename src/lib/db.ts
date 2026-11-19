@@ -1,6 +1,9 @@
 /* eslint-disable no-console, @typescript-eslint/no-explicit-any, @typescript-eslint/no-non-null-assertion */
 
 import { AdminConfig } from './admin.types';
+import { createCacheBackend } from './cache-backend';
+import { createHybridStorage } from './hybrid-storage';
+import { getStorageConfig } from './storage-config';
 import { KvrocksStorage } from './kvrocks.db';
 import { SqliteStorage } from './sqlite.db';
 import { RedisStorage } from './redis.db';
@@ -27,8 +30,47 @@ const STORAGE_TYPE =
     | 'sqlite'
     | undefined) || 'localstorage';
 
-// 创建存储实例
+function createSqliteMetadata(): SqliteStorage {
+  if (process.env.EDGEONE_PAGES === '1') {
+    throw new Error(
+      '[LunaTV] SQLite storage is not supported on EdgeOne Pages: the platform has no persistent filesystem. ' +
+      'Please set NEXT_PUBLIC_STORAGE_TYPE to "upstash", "redis", or "kvrocks".'
+    );
+  }
+  const cfg = getStorageConfig();
+  if (cfg.split && cfg.metadataType === 'sqlite') {
+    // 让 SqliteStorage 使用 METADATA_DB_PATH（默认 data/lunatv.db）
+    process.env.SQLITE_DB_PATH = cfg.metadataPath;
+  }
+  return new SqliteStorage();
+}
+
+// 元数据后端（关系数据库）。拆分模式下由 METADATA_DB_TYPE 决定
+function createMetadataStorage(): IStorage {
+  const cfg = getStorageConfig();
+  if (!cfg.split) return null as unknown as IStorage;
+  switch (cfg.metadataType) {
+    case 'sqlite':
+      return createSqliteMetadata();
+    case 'postgres':
+    case 'mysql':
+      throw new Error(
+        `[LunaTV] METADATA_DB_TYPE=${cfg.metadataType} 尚无驱动实现（见 CATALOG_DECISIONS 1.1）`
+      );
+    default:
+      return null as unknown as IStorage;
+  }
+}
+
+// 创建存储实例：拆分模式 = 元数据库 + KV 缓存通路；旧模式 = 单体存储
 function createStorage(): IStorage {
+  const cfg = getStorageConfig();
+  if (cfg.split) {
+    const metadata = createMetadataStorage();
+    const cache = createCacheBackend();
+    return createHybridStorage(metadata, cache);
+  }
+
   switch (STORAGE_TYPE) {
     case 'redis':
       return new RedisStorage();
@@ -37,13 +79,7 @@ function createStorage(): IStorage {
     case 'kvrocks':
       return new KvrocksStorage();
     case 'sqlite':
-      if (process.env.EDGEONE_PAGES === '1') {
-        throw new Error(
-          '[LunaTV] SQLite storage is not supported on EdgeOne Pages: the platform has no persistent filesystem. ' +
-          'Please set NEXT_PUBLIC_STORAGE_TYPE to "upstash", "redis", or "kvrocks".'
-        );
-      }
-      return new SqliteStorage();
+      return createSqliteMetadata();
     case 'localstorage':
     default:
       return null as unknown as IStorage;
@@ -601,15 +637,21 @@ export class DbManager {
   // 删除 V1 用户密码数据（用于 V1→V2 迁移）
   async deleteV1Password(userName: string): Promise<void> {
     incrementDbQuery();
-    if (typeof (this.storage as any).client !== 'undefined') {
-      await (this.storage as any).client.del(`u:${userName}:pwd`);
+    const storage = this.storage as any;
+    if (typeof storage.deleteV1Password === 'function') {
+      await storage.deleteV1Password(userName);
+      return;
+    }
+    if (typeof storage.client !== 'undefined' && typeof storage.client?.del === 'function') {
+      await storage.client.del(`u:${userName}:pwd`);
     }
   }
 
   // 检查存储类型是否支持统计功能
   isStatsSupported(): boolean {
-    const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';
-    return storageType !== 'localstorage';
+    const cfg = getStorageConfig();
+    if (cfg.split) return cfg.metadataType !== 'localstorage';
+    return (process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage') !== 'localstorage';
   }
 
   // 用户 Emby 配置相关方法

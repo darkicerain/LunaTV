@@ -155,3 +155,46 @@
 - dev 库（`data/catalog.db`）在 P4 冒烟中真实同步了**量子源前 31 页（约 620 条）**，游标停在 31/8216，`last_status=paused`。要清空可手动执行：
   `DELETE FROM catalog_source_state; DELETE FROM catalog_members WHERE source_key='lz'; VACUUM;`
   或直接删除 `data/catalog.db` 让其重建。冒烟专用标题（冒烟测试作品/P3测试影片/P4审核作品）已用 `scripts/catalog-clean-smoke.mjs` 清除。
+
+## 11. 元数据/缓存双存储拆分（用户决策：元数据存关系数据库，只有缓存存 KV）
+
+用户重申要求：项目原本的所有元数据（用户信息、观看记录、收藏、提醒、各类配置等）必须存关系数据库（当前 SQLite），**只有缓存数据**保存到 KV 数据库。此前只拆了 catalog 子系统（CATALOG_*），主存储仍是单体 NEXT_PUBLIC_STORAGE_TYPE（元数据+缓存混存），本节补齐主存储的拆分。
+
+### 11.1 双配置层（src/lib/storage-config.ts）
+
+| 变量 | 取值 | 说明 |
+|---|---|---|
+| METADATA_DB_TYPE | sqlite / postgres / mysql | 元数据（关系数据库）。不设则完全走旧单体模式（split=false，行为不变） |
+| METADATA_DB_PATH | 文件路径 | sqlite 路径，默认 data/lunatv.db（内部写入 SQLITE_DB_PATH） |
+| METADATA_DB_URL | 连接串 | postgres/mysql 预留（当前无驱动，会抛"尚无驱动"错误） |
+| CACHE_DB_TYPE | redis / kvrocks / upstash / none | KV 缓存通路 |
+| CACHE_DB_URL | 连接串 | 自动映射到 KVROCKS_URL/REDIS_URL，使 video-cache 等直连通路复用同一 KV |
+| CACHE_DB_TOKEN | token | upstash 用 |
+
+- 关系数据库**不分库**，所有元数据同一库（用户决策）。
+- NEXT_PUBLIC_STORAGE_TYPE 保留，但拆分模式下**仅作客户端标记**（前端据此显示服务端登录/播放特性），不参与服务端存储选择。本项目 .env 设为 sqlite。
+
+### 11.2 混合存储路由（src/lib/hybrid-storage.ts）
+
+Proxy 按方法名路由，保持 DbManager 的 duck-typing：
+- getCache/setCache/deleteCache/clearExpiredCache → KV 缓存后端（createCacheBackend，复用既有 Redis/KVRocks/Upstash 驱动的 cache: 前缀实现）；无 KV 时回落元数据库 cache 表
+- client/withRetry → KV 缓存后端的原始客户端（calendar、邀请码、缓存统计等直连通路）；无 KV 时回落元数据后端
+- 其余全部方法（用户/播放记录/收藏/提醒/跳过配置/管理员配置/统计/崩溃日志…）→ 元数据后端（SqliteStorage）
+
+### 11.3 各直连 KV 通路的接入
+
+- calendar-cache / database-cache / video-proxy / refresh-trailer / video-cache stats：getStorageType() 改用 getServerCacheType()（返回 'kvrocks'|'redis'|'upstash'|'sqlite' 同名分支字符串，既有分支代码零改动）
+- data_migration export/import：V1 密码、登录统计不再直读 storage.client，改走 storage.getUserV1Password/getUserLoginStats/setUserLoginStats（SqliteStorage/redis-base/upstash 均新增这些方法）。V1 密码原样搬（scrypt 或明文不重哈希），V2 password 已是 SHA-256 原样写。
+- db.deleteV1Password：优先调 storage.deleteV1Password（sqlite 删 users 行），否则回落 client.del
+- db.isStatsSupported：拆分模式按元数据库类型判断
+- invite-code：仍直取 storage.client（Proxy 会给 KV client）；无 KV 时抛错——邀请码功能需 KV，属可接受边界（见 §11.5）
+
+### 11.4 迁移脚本（scripts/migrate-kv-to-sqlite.mjs）
+
+node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→ node:sqlite 写 data/lunatv.db（复用 SqliteStorage 建表 SQL 语义）。搬：u:*:pwd(V1)/info(V2)/pr/fav/reminders/sh/skip/episodeskip、admin:config、user_login_stats:*、emby-config、crash-log:*、users:list、oidc:sub:*。不搬：cache:*、calendar:*、video:meta:*、invites:*、cat:*（缓存自然重建）。skip Hash field source+id 用首个 '+' 拆两列；搜索历史 lRange 逆序、created_at 递减。支持 --dry-run / --src / --dst。
+
+### 11.5 边界与注意
+
+- 邀请码系统依赖 KV 的 set/scan，CACHE_DB_TYPE=none 时不可用（文档说明）。
+- Turbopack 下 require('node:sqlite') 无效 → SqliteStorage 改用 createRequire（见 §5.6，此处同样处理）。
+- 本项目实测：lunatv.db 建表并迁移（1 播放记录/5 搜索历史/admin_config/login_stats）；登录成功、播放记录读取、后台配置读写走 SQLite；缓存统计 25 项、登录限流走 KVRocks；注册用户落 SQLite。

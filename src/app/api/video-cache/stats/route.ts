@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCacheStats } from '@/lib/video-cache';
+import { getServerCacheType } from '@/lib/storage-config';
 
 export const runtime = 'nodejs';
 
@@ -8,7 +9,7 @@ export const runtime = 'nodejs';
  */
 export async function GET() {
   try {
-    const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE;
+    const storageType = getServerCacheType();
 
     if (storageType !== 'kvrocks') {
       return NextResponse.json({

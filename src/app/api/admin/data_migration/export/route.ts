@@ -124,15 +124,17 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// 辅助函数：获取用户密码（通过数据库直接访问）
+// 辅助函数：获取用户密码（通过存储抽象访问，兼容元数据库与 KV）
 async function getUserPassword(username: string): Promise<string | null> {
   try {
-    // 使用 Redis 存储的直接访问方法
     const storage = (db as any).storage;
+    if (storage && typeof storage.getUserV1Password === 'function') {
+      return await storage.getUserV1Password(username);
+    }
     if (storage && typeof storage.client?.get === 'function') {
       const passwordKey = `u:${username}:pwd`;
       const password = await storage.client.get(passwordKey);
-      return password;
+      return typeof password === 'string' ? password : null;
     }
     return null;
   } catch (error) {
@@ -150,6 +152,9 @@ async function getUserLoginStats(username: string): Promise<{
 } | null> {
   try {
     const storage = (db as any).storage;
+    if (storage && typeof storage.getUserLoginStats === 'function') {
+      return await storage.getUserLoginStats(username);
+    }
     if (storage && typeof storage.client?.get === 'function') {
       const loginStatsKey = `user_login_stats:${username}`;
       const statsData = await storage.client.get(loginStatsKey);

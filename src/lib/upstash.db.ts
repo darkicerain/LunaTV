@@ -264,6 +264,31 @@ export class UpstashRedisStorage implements IStorage {
     await withRetry(() => this.client.set(this.userPwdKey(userName), hashed));
   }
 
+  // 数据迁移辅助：V1 密码 / 登录统计直读直写
+  async getUserV1Password(userName: string): Promise<string | null> {
+    const v = await withRetry(() => this.client.get(this.userPwdKey(userName)));
+    return v === null ? null : ensureString(v as any);
+  }
+
+  async deleteV1Password(userName: string): Promise<void> {
+    await withRetry(() => this.client.del(this.userPwdKey(userName)));
+  }
+
+  async getUserLoginStats(userName: string): Promise<any | null> {
+    const v = await withRetry(() => this.client.get(`user_login_stats:${userName}`));
+    if (v === null) return null;
+    if (typeof v === 'object') return v;
+    try {
+      return JSON.parse(ensureString(v as any));
+    } catch {
+      return null;
+    }
+  }
+
+  async setUserLoginStats(userName: string, stats: any): Promise<void> {
+    await withRetry(() => this.client.set(`user_login_stats:${userName}`, stats));
+  }
+
   // 删除用户及其所有数据
   async deleteUser(userName: string): Promise<void> {
     // 删除用户密码 (V1)

@@ -5,6 +5,7 @@ import { validateProxyTargetUrl } from '@/lib/proxy-security';
 import { promises as fs } from 'fs';
 import { createReadStream } from 'fs';
 import { db } from '@/lib/db';
+import { getServerCacheType } from '@/lib/storage-config';
 
 export const runtime = 'nodejs';
 
@@ -29,8 +30,8 @@ export async function GET(request: Request) {
     );
   }
 
-  // 🎯 优先检查缓存（Kvrocks + 文件系统）
-  const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE;
+  // 🎯 优先检查缓存（KV 缓存通路 + 文件系统）
+  const storageType = getServerCacheType();
   if (storageType === 'kvrocks') {
     try {
       // 🔥 使用 douban_id 检查缓存（如果有的话）

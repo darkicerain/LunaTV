@@ -1,4 +1,5 @@
 import { db } from './db';
+import { getServerCacheType } from './storage-config';
 
 // 格式化字节大小
 function formatBytes(bytes: number): string {
@@ -11,9 +12,9 @@ function formatBytes(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 }
 
-// 获取存储类型
+// 获取存储类型（拆分模式下为 KV 缓存通路类型）
 function getStorageType(): string {
-  return process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';
+  return getServerCacheType();
 }
 
 // 获取Redis兼容存储实例（支持KVRocks、Upstash、Redis）

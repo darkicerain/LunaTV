@@ -195,7 +195,10 @@ export async function POST(req: NextRequest) {
       if (user.loginStats) {
         try {
           const storage = (db as any).storage;
-          if (storage && typeof storage.client?.set === 'function') {
+          if (storage && typeof storage.setUserLoginStats === 'function') {
+            await storage.setUserLoginStats(username, user.loginStats);
+            console.log(`已恢复用户 ${username} 的登录统计:`, user.loginStats);
+          } else if (storage && typeof storage.client?.set === 'function') {
             const loginStatsKey = `user_login_stats:${username}`;
             const statsData = JSON.stringify(user.loginStats);
             await storage.client.set(loginStatsKey, statsData);

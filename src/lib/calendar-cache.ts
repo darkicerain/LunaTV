@@ -1,13 +1,14 @@
 import { db } from './db';
+import { getServerCacheType } from './storage-config';
 
 // 日历缓存键
 const CALENDAR_DATA_KEY = 'calendar:release_calendar_data';
 const CALENDAR_TIME_KEY = 'calendar:release_calendar_time';
 const CACHE_DURATION = 8 * 60 * 60 * 1000; // 8小时缓存（参考TMDb API标准）
 
-// 获取存储类型
+// 获取存储类型（拆分模式下为 KV 缓存通路类型）
 function getStorageType(): string {
-  return process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';
+  return getServerCacheType();
 }
 
 // 获取数据库存储实例

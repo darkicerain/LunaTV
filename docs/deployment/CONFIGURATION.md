@@ -60,9 +60,11 @@
 | ------------------------ | -------------- | --------------------- |
 | `USERNAME`               | 站长账号       | `admin`               |
 | `PASSWORD`               | 站长密码       | `your_secure_password`|
-| `NEXT_PUBLIC_STORAGE_TYPE` | 存储类型     | `kvrocks` / `redis` / `upstash` |
+| `NEXT_PUBLIC_STORAGE_TYPE` | 存储类型     | `kvrocks` / `redis` / `upstash` / `sqlite` |
 
-### 存储配置
+### 存储配置（旧单体模式）
+
+> 不设置 `METADATA_DB_TYPE` 时保持旧行为：元数据与缓存混存在同一个 KV 存储。
 
 | 变量              | 说明                 | 示例值                          |
 | ----------------- | -------------------- | ------------------------------- |
@@ -70,6 +72,32 @@
 | `REDIS_URL`       | Redis 连接 URL        | `redis://moontv-redis:6379`     |
 | `UPSTASH_URL`     | Upstash 端点          | `https://xxx.upstash.io`        |
 | `UPSTASH_TOKEN`   | Upstash Token         | `AxxxxxxxxxxxxxxxxxxxxxxxxxxxQ==`|
+
+### 存储拆分模式（推荐：元数据存关系数据库，只有缓存存 KV）
+
+设置 `METADATA_DB_TYPE` 后进入拆分模式：所有元数据（用户、观看记录、收藏、提醒、搜索历史、管理员配置等）存**同一个**关系数据库；通用缓存（豆瓣/日历等 `cache:*`）只走 KV 数据库。`NEXT_PUBLIC_STORAGE_TYPE` 在拆分模式下仅作前端特性标记，不参与服务端存储选择。
+
+| 变量               | 说明                             | 默认值            | 可选值                       |
+| ------------------ | -------------------------------- | ----------------- | ---------------------------- |
+| `METADATA_DB_TYPE` | 元数据数据库（启用拆分模式的开关） | 不设置=旧模式     | `sqlite` / `postgres` / `mysql`（后两者暂未提供驱动） |
+| `METADATA_DB_PATH` | SQLite 数据库文件路径            | `data/lunatv.db`  | 任意路径                     |
+| `METADATA_DB_URL`  | 关系数据库连接串（预留）         | 空                | 连接串                       |
+| `CACHE_DB_TYPE`    | 缓存数据库                       | `none`            | `redis` / `kvrocks` / `upstash` / `none`（none=缓存表存元数据库内） |
+| `CACHE_DB_URL`     | 缓存数据库连接串                 | 空                | `redis://127.0.0.1:6666`     |
+| `CACHE_DB_TOKEN`   | 缓存数据库 Token（upstash）      | 空                | Token                        |
+
+示例（自托管）：
+
+```dotenv
+NEXT_PUBLIC_STORAGE_TYPE=sqlite
+METADATA_DB_TYPE=sqlite
+METADATA_DB_PATH=/app/data/lunatv.db
+CACHE_DB_TYPE=kvrocks
+CACHE_DB_URL=redis://moontv-kvrocks:6666
+```
+
+> ⚠️ 边界：邀请码功能依赖 KV 数据结构，拆分模式下 `CACHE_DB_TYPE=none` 时不可用。
+> 从旧 KV 模式迁移元数据：`node scripts/migrate-kv-to-sqlite.mjs --src redis://127.0.0.1:6666`（支持 `--dry-run` 预览）。
 
 > 💡 **Redis 兼容服务**：`REDIS_URL` 支持所有 Redis 协议兼容的服务，包括：
 > - 自建 Redis / KVRocks
