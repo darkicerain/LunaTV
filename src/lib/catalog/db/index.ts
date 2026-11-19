@@ -76,6 +76,12 @@ export interface IMCatalogStoreApi {
   /** 列出缺少外部元数据的档案（供批量充实任务使用） */
   listProfilesNeedingMeta(limit: number, onlyMissingPoster: boolean): Promise<CatalogProfile[]>;
 
+  /** 列出没有指定类型外部 ID 的活跃档案（供豆瓣搜索匹配任务使用） */
+  listProfilesWithoutExtId(idType: string, limit: number): Promise<CatalogProfile[]>;
+
+  /** 升级档案的主外部 ID（douban 优先），见 CATALOG_DESIGN.md §4.6 */
+  promotePrimaryExt(clusterId: string, extType: string, extValue: string): Promise<void>;
+
   /* ---------- 档案状态变更（合并/拆分用） ---------- */
   setProfileState(clusterId: string, state: string, ts: number): Promise<void>;
   moveMember(sourceKey: string, vodId: string, toClusterId: string, ts: number): Promise<void>;

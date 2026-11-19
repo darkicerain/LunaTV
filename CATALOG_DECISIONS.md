@@ -213,3 +213,19 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | M6 | 触发方式先做成手动：管理页"档案检索"提供"批量充实元数据"（缺海报档案，默认 50 个/批）与单档案"按豆瓣/TMDB 充实"；不做自动（同步后）触发 | 豆瓣接口有反爬风险，自动批量需要限流与失败退避策略，先手动可控。后续可加 `enrichProfiles` 定时任务 |
 | M7 | `applyEnrichedMeta` 只覆盖传入的非空字段；`enrich` 不写 `norm_title`（归一化字段仍由归一化流程管） | 防止外部标题差异破坏判重键；展示标题(canonical)可换，判重键(norm)不可随意换 |
 | M8 | `catalog_external_ids.source_key` 语义澄清（用户提问 #5）：它是"该外部 ID 最初从哪个源发现"的**溯源**字段，可空、不参与任何约束与判重；判重唯一约束是 `(id_type, id_value)` + `cluster_id`。保留它用于排查误并（可回溯 ID 来源） | 无代码改动；如确认不需要可删列（成本：一次迁移） |
+
+## 13. 无豆瓣 ID 档案的豆瓣搜索相似度匹配（用户决策：没有 doubanid 的使用豆瓣搜索接口将返回结果进行相似度匹配）
+
+对没有 douban 外部 ID 的档案，调用豆瓣搜索接口按标题检索候选，相似度达标后写入 `catalog_external_ids`（并升级 `primary_ext_*`），随后走 §12 的豆瓣元数据充实。实现：`src/lib/catalog/douban-match.ts`；入口：管理页"档案检索"的"豆瓣搜索匹配"按钮 / `POST /api/catalog/enrich {matchDouban:true,limit}`。以下为自主裁量点：
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| D1 | 搜索接口用 `movie.douban.com/j/subject_suggest?q=`（联想搜索）而不是 `j/search_subjects?tag=` | 实测 `search_subjects` 的 `tag` 只支持分类标签（传关键词返回空），`subject_suggest` 对关键词有效且直接带 subject id/标题/年份。若豆瓣封禁 suggest 接口，可换 `search.douban.com` HTML 搜索（参考 `/api/douban/celebrity-works` 的 `parseDoubanSearchHtml`） |
+| D1.1 | 请求用 `node:https` 直连、**仅带 UA+Referer**，不用 `fetchDoubanData`（undici fetch） | 实测 undici fetch 与"完整浏览器头"（Accept/Accept-Language）都会触发豆瓣反爬（HTTP 200 但空数组）；`node:https`+最小头与 curl 行为一致。批量循环自带 500ms 间隔限流 |
+| D2 | 相似度打分复用判重体系（`scoreCandidate` 权重）：normTitle 必须全等为前提，季标记一致 +0.15、冲突直接 0；年份一致 +0.2、相差 1 +0.1、相差 >1 直接 0；一方缺年份 +0.1。阈值 0.85 | 与目录判重同一套语义，避免"两个系统两套标准"；normTitle 全等+季一致+年份一致=0.90 才过线，宁缺毋滥（错误 douban_id 会污染判重 L0） |
+| D3 | 关键词两级：先原标题 `canonical_title`，无果再试 `norm_title` | 原标题带季标记时 subject_suggest 可能不返回，norm 形态更通用 |
+| D4 | 候选标题优先取 `sub_title`（如"庆余年 第一季"）参与归一化 | 保留季信息使 season_token 校验生效，避免把第二季错配到第一季档案 |
+| D5 | 写入的 ext id `source_key=NULL` 表示"搜索匹配所得"，区别于源数据自带 ID | 与 M8 的溯源语义一致，可审计、可回滚（按 source_key IS NULL 清理） |
+| D6 | 匹配即触发 `enrichCluster` 充实（匹配与充实一体完成）；批量默认 20 个/次 | `subject_suggest`+rexxar 都有反爬风险，小批量+手动触发可控。`listProfilesWithoutExtId` 按 hit_count 优先处理热档案 |
+| D7 | 幂等：已有 douban ID 的档案直接跳过（返回现有 ID） | 重复点击安全 |
+| D8 | 候选的豆瓣 ID 若已属于其它档案则跳过不写（`getExtId` 预检查） | `addExtId` 的 upsert 会按 `(id_type,id_value)` 抢占 cluster，搜索匹配若抢走源数据自带的 ID 会把两个本应分离的档案在 L0 判重上误并。实测：不同 CMS 档案的同名作品在豆瓣是同一 subject，抢占风险真实存在 |

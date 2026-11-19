@@ -307,6 +307,18 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
       .finally(() => setBusy(false));
   };
 
+  const matchDouban = () => {
+    setBusy(true);
+    api('/api/catalog/enrich', { method: 'POST', body: JSON.stringify({ matchDouban: true, limit: 20 }) })
+      .then((d) => {
+        alert(
+          `豆瓣搜索匹配完成：扫描 ${d.scanned}，命中 ${d.matched}，充实 ${d.enriched}，未匹配 ${d.noMatch}，失败 ${d.failed}`
+        );
+      })
+      .catch(onError)
+      .finally(() => setBusy(false));
+  };
+
   return (
     <div>
       <div className="flex gap-2 mb-3">
@@ -327,6 +339,14 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
           className="px-3 text-sm rounded bg-emerald-600 text-white disabled:opacity-50 flex items-center gap-1"
         >
           <Sparkles className="h-4 w-4" />批量充实元数据
+        </button>
+        <button
+          onClick={matchDouban}
+          disabled={busy}
+          title="为没有 douban ID 的档案调用豆瓣搜索接口做相似度匹配，命中后写入外部 ID 并充实元数据"
+          className="px-3 text-sm rounded bg-indigo-600 text-white disabled:opacity-50 flex items-center gap-1"
+        >
+          <Search className="h-4 w-4" />豆瓣搜索匹配
         </button>
       </div>
 

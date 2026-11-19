@@ -338,6 +338,33 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return rows as CatalogProfile[];
   }
 
+  async listProfilesWithoutExtId(idType: string, limit: number): Promise<CatalogProfile[]> {
+    const cap = Math.max(1, Math.min(limit, 500));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM catalog_profiles
+         WHERE state = 'active'
+           AND NOT EXISTS (
+             SELECT 1 FROM catalog_external_ids e
+             WHERE e.cluster_id = catalog_profiles.cluster_id AND e.id_type = ?
+           )
+         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
+      )
+      .all(idType, cap);
+    return rows as CatalogProfile[];
+  }
+
+  async promotePrimaryExt(clusterId: string, extType: string, extValue: string): Promise<void> {
+    this.db
+      .prepare(
+        `UPDATE catalog_profiles SET primary_ext_type = ?, primary_ext_id = ?
+         WHERE cluster_id = ? AND state = 'active'
+           AND (primary_ext_id IS NULL
+                OR (primary_ext_type <> 'douban' AND ? = 'douban'))`
+      )
+      .run(extType, extValue, clusterId, extType);
+  }
+
   async incrementProfileHit(clusterId: string, ts: number): Promise<void> {
     this.db
       .prepare(
