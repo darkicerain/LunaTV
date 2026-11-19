@@ -381,3 +381,62 @@ describe('catalog store: ingest / resolve', () => {
     expect((await store.getMember('srcB', '777'))?.state).toBe('dead');
   });
 });
+
+describe('catalog store: 元数据优先级（豆瓣 > TMDB > CMS）', () => {
+  let store: SqliteCatalogStore;
+
+  beforeEach(() => {
+    store = new SqliteCatalogStore(':memory:');
+  });
+
+  it('CMS 数据不能覆盖已取信的豆瓣元数据', async () => {
+    const a = await store.ingest(candidate({ title: '豆瓣优先测试', doubanId: 42000001 }));
+    // 源数据本身仍是 CMS 形态（只是带外部 ID），取信等级由充实流程写入
+    expect((await store.getProfile(a.clusterId))?.meta_source).toBe('cms');
+    expect(await store.applyEnrichedMeta(a.clusterId, { canonicalTitle: '豆瓣标题' }, 'douban', Date.now())).toBe(true);
+
+    // TMDB(rank 2) 不得覆盖已取信豆瓣(rank 3) 的档案
+    expect(await store.applyEnrichedMeta(a.clusterId, { canonicalTitle: 'TMDB标题', poster: 'tmdb.jpg', year: 2000 }, 'tmdb', Date.now())).toBe(false);
+    const p = await store.getProfile(a.clusterId);
+    expect(p?.canonical_title).toBe('豆瓣标题');
+    expect(p?.poster).toBe('https://img/p.jpg');
+    expect(p?.meta_source).toBe('douban');
+  });
+
+  it('低可信度源的后续写入不会覆盖展示字段（upsertProfile 仲裁）', async () => {
+    const a = await store.ingest(candidate({ title: '仲裁测试', year: '2015' }));
+    await store.applyEnrichedMeta(a.clusterId, { canonicalTitle: '豆瓣正式标题' }, 'douban', Date.now());
+    // 另一源的 CMS 数据再次入库
+    const b = await store.ingest(
+      candidate({ sourceKey: 'srcB', vodId: '999', title: '仲裁测试( HD )', year: '2015' })
+    );
+    expect(b.clusterId).toBe(a.clusterId);
+    const p = await store.getProfile(a.clusterId);
+    expect(p?.canonical_title).toBe('豆瓣正式标题');
+  });
+
+  it('TMDB 可覆盖 CMS，豆瓣又可覆盖 TMDB', async () => {
+    const a = await store.ingest(candidate({ title: 'CMS原始标题' }));
+    expect((await store.getProfile(a.clusterId))?.meta_source).toBe('cms');
+
+    expect(await store.applyEnrichedMeta(a.clusterId, { canonicalTitle: 'TMDB标题', poster: 'tmdb.jpg' }, 'tmdb', Date.now())).toBe(true);
+    expect((await store.getProfile(a.clusterId))?.meta_source).toBe('tmdb');
+
+    expect(await store.applyEnrichedMeta(a.clusterId, { canonicalTitle: '豆瓣标题' }, 'douban', Date.now())).toBe(true);
+    const p = await store.getProfile(a.clusterId);
+    expect(p?.canonical_title).toBe('豆瓣标题');
+    expect(p?.poster).toBe('tmdb.jpg'); // 未传字段保持原值
+    expect(p?.meta_source).toBe('douban');
+  });
+
+  it('带 doubanId 的候选后到，主外部 ID 升级为 douban', async () => {
+    const a = await store.ingest(candidate({ tmdbId: 555001 }));
+    expect((await store.getProfile(a.clusterId))?.primary_ext_type).toBe('tmdb');
+    await store.ingest(
+      candidate({ sourceKey: 'srcB', vodId: '222', title: '链侯王', year: '2024', doubanId: 42000002 })
+    );
+    const p = await store.getProfile(a.clusterId);
+    expect(p?.primary_ext_type).toBe('douban');
+    expect(p?.primary_ext_id).toBe('42000002');
+  });
+});

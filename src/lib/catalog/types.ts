@@ -10,6 +10,19 @@ export type TitleIndexKeyType = 'norm' | 'alias' | 'prefix3';
 export type ReviewKind = 'merge_candidate' | 'split_suspect' | 'ext_id_conflict';
 export type ReviewStatus = 'pending' | 'approved' | 'rejected' | 'auto_merged';
 export type RecordKind = 'playrecord' | 'favorite' | 'reminder';
+/** 档案展示元数据（标题/海报/类型/年份）的取信来源，优先级 douban > tmdb > cms */
+export type MetaSource = 'douban' | 'tmdb' | 'cms';
+
+/** 元数据取信优先级：数值越大越可信（CATALOG_DESIGN.md §4.6） */
+export const META_SOURCE_RANK: Record<MetaSource, number> = {
+  cms: 1,
+  tmdb: 2,
+  douban: 3
+};
+
+export function metaRank(v?: string | null): number {
+  return v === 'douban' || v === 'tmdb' || v === 'cms' ? META_SOURCE_RANK[v] : 0;
+}
 
 export interface CatalogProfile {
   cluster_id: string;
@@ -23,6 +36,9 @@ export interface CatalogProfile {
   episode_count_max: number;
   primary_ext_type?: ExtIdType | null;
   primary_ext_id?: string | null;
+  /** 展示元数据来源与其优先级（见 META_SOURCE_RANK） */
+  meta_source?: MetaSource | string;
+  meta_rank?: number;
   member_count: number;
   hit_count: number;
   norm_version: number;
@@ -191,6 +207,9 @@ export interface CatalogSearchHit {
   poster?: string | null;
   primaryExtType?: string | null;
   primaryExtId?: string | null;
+  /** 展示元数据的取信来源（douban/tmdb/cms） */
+  metaSource?: string | null;
+  metaRank?: number;
   memberCount: number;
   hitCount: number;
   state: string;

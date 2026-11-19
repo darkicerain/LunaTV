@@ -46,6 +46,7 @@ export interface IMCatalogStoreApi {
   /* ---------- 外部 ID / 别名 / 标题索引 ---------- */
   getExtId(type: string, value: string): Promise<CatalogExternalId | null>;
   addExtId(e: CatalogExternalId): Promise<void>;
+  listExtIds(clusterId: string): Promise<CatalogExternalId[]>;
 
   addAlias(aliasNorm: string, clusterId: string, aliasType: string): Promise<void>;
   findClustersByAlias(aliasNorm: string): Promise<string[]>;
@@ -55,6 +56,25 @@ export interface IMCatalogStoreApi {
   /* ---------- 判重 / 沉淀（L0-L5，实现见驱动） ---------- */
   resolve(c: IngestCandidate): Promise<ResolveDecision>;
   ingest(c: IngestCandidate): Promise<IngestResult>;
+
+  /**
+   * 写入外部元数据（豆瓣/TMDB）并按优先级仲裁：仅当来源可信度不低于现存来源时才覆盖。
+   * 返回 true 表示已写入。见 CATALOG_DESIGN.md §4.6。
+   */
+  applyEnrichedMeta(
+    clusterId: string,
+    meta: {
+      canonicalTitle?: string;
+      poster?: string;
+      year?: number;
+      typeName?: string;
+    },
+    metaSource: 'douban' | 'tmdb',
+    ts: number
+  ): Promise<boolean>;
+
+  /** 列出缺少外部元数据的档案（供批量充实任务使用） */
+  listProfilesNeedingMeta(limit: number, onlyMissingPoster: boolean): Promise<CatalogProfile[]>;
 
   /* ---------- 档案状态变更（合并/拆分用） ---------- */
   setProfileState(clusterId: string, state: string, ts: number): Promise<void>;

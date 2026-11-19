@@ -225,6 +225,8 @@ CREATE TABLE IF NOT EXISTS catalog_profiles (
   episode_count_max INTEGER NOT NULL DEFAULT 0,
   primary_ext_type  TEXT,                      -- douban|tmdb|imdb|bangumi|NULL
   primary_ext_id    TEXT,
+  meta_source       TEXT NOT NULL DEFAULT 'cms', -- 展示元数据取信来源（§4.6）
+  meta_rank         INTEGER NOT NULL DEFAULT 1,  -- douban=3 > tmdb=2 > cms=1
   member_count      INTEGER NOT NULL DEFAULT 0,
   hit_count         INTEGER NOT NULL DEFAULT 0,
   norm_version      INTEGER NOT NULL DEFAULT 1,
@@ -525,6 +527,17 @@ src/lib/catalog/
    - 若某作品被误并，用户的两条记录会被合并 → 因此**只有 L0/L2 高置信**才自动合并用户记录，L4 中置信**保持两条**并在审核队列里给出"合并用户记录"的后续操作；
    - cluster 被人工拆分时，必须按 `catalog_record_map` 的原始 `old_key` 把用户记录拆回对应 cluster（快照在 `catalog_merge_log.snapshot` 里，可精确还原）；
    - cluster 被删除/合并时，用户记录**不删除**，通过 `merged_into` 指针重定向（`catalog_record_map` 支持二次跳转）。
+
+### 4.6 档案元数据取信优先级（用户决策：豆瓣 > TMDB > CMS）
+
+`catalog_profiles` 的展示元数据（`canonical_title`/`poster`/`year`/`type_name`）按来源可信度仲裁：
+
+- **豆瓣**（rank 3）> **TMDB**（rank 2）> **CMS 源数据**（rank 1）。
+- 新增列 `meta_source`（douban|tmdb|cms）与 `meta_rank`（1/2/3），SQLite 轻量列迁移自动补列。
+- **CMS 入库路径**（`ingest`→`upsertProfile`）：只有 incoming rank ≥ 现存 rank 时展示字段才允许覆盖；身份字段（`norm_title`/`season_token`）仍由归一化结果决定。带 doubanId 的候选只提升其 `meta_rank` 候选资格——源数据本身仍记为 cms，取信升级只能由豆瓣/TMDB 详情充实写入。
+- **主外部 ID**（`primary_ext_*`）同样 douban 优先：已有 tmdb 时，发现 douban ID 会升级主 ID。
+- **充实流程**（`src/lib/catalog/enrich.ts`）：`enrichCluster(clusterId)` 按优先级取豆瓣（m.douban.com rexxar 移动端 API，服务端直连，不复用客户端 `douban.client.ts`）→ 失败退 TMDB（`api.themoviedb.org`，需 `TMDBApiKey`）→ 都失败保留 CMS 原值。`enrichProfiles()` 批量处理缺海报档案。`applyEnrichedMeta()` 只覆盖非空字段且不低取信降级。
+- **触发方式**：当前为手动（管理页"档案检索"的批量/单档案按钮，`POST /api/catalog/enrich`）。自动触发（同步后批量充实）留待后续，见 CATALOG_DECISIONS §12。
 
 ---
 

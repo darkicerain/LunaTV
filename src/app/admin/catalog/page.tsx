@@ -8,6 +8,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Sparkles,
   Split,
   Square,
   Undo2,
@@ -263,6 +264,7 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
   const [hits, setHits] = useState<any[]>([]);
   const [detail, setDetail] = useState<any | null>(null);
   const [moveTarget, setMoveTarget] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const search = () => {
     if (!q.trim()) return;
@@ -289,6 +291,22 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
       .catch(onError);
   };
 
+  const enrich = (clusterId?: string) => {
+    const body = clusterId ? { clusterId } : { batch: true, limit: 50 };
+    setBusy(true);
+    api('/api/catalog/enrich', { method: 'POST', body: JSON.stringify(body) })
+      .then((d) => {
+        if (clusterId) {
+          if (d.applied) openCluster(clusterId);
+          else onError(`充实失败：${d.reason || '未知原因'}`);
+        } else {
+          alert(`批量充实完成：扫描 ${d.scanned}，豆瓣 ${d.douban}，TMDB ${d.tmdb}，失败 ${d.failed}`);
+        }
+      })
+      .catch(onError)
+      .finally(() => setBusy(false));
+  };
+
   return (
     <div>
       <div className="flex gap-2 mb-3">
@@ -302,22 +320,39 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
         <button onClick={search} className="px-3 text-sm rounded bg-blue-600 text-white flex items-center gap-1">
           <Search className="h-4 w-4" />检索
         </button>
+        <button
+          onClick={() => enrich()}
+          disabled={busy}
+          title="按 豆瓣 > TMDB 优先级批量补充缺海报档案的元数据"
+          className="px-3 text-sm rounded bg-emerald-600 text-white disabled:opacity-50 flex items-center gap-1"
+        >
+          <Sparkles className="h-4 w-4" />批量充实元数据
+        </button>
       </div>
 
       {hits.length > 0 && (
         <div className="mb-4 space-y-2">
-          {hits.map((h) => (
-            <button
-              key={h.clusterId}
-              onClick={() => openCluster(h.clusterId)}
-              className="w-full text-left p-2 text-sm rounded border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900"
-            >
-              <span className="font-medium">{h.title}</span>{' '}
-              <span className="text-xs text-gray-500">
-                {h.year || ''} {h.typeName || ''} 成员 {h.memberCount} · {h.clusterId}
-              </span>
-            </button>
-          ))}
+          {(() => {
+            // 同一 cluster 的多个成员只展示一条（转换器按成员展开）
+            const byCluster = new Map<string, any>();
+            for (const h of hits) {
+              const cid: string = h.cluster_id;
+              if (!cid) continue;
+              if (!byCluster.has(cid)) byCluster.set(cid, h);
+            }
+            return [...byCluster.values()].map((h) => (
+              <button
+                key={h.cluster_id}
+                onClick={() => openCluster(h.cluster_id)}
+                className="w-full text-left p-2 text-sm rounded border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-900"
+              >
+                <span className="font-medium">{h.title}</span>{' '}
+                <span className="text-xs text-gray-500">
+                  {h.year || ''} {h.type_name || ''} 成员 {h.catalog_member_count ?? 0} · {h.cluster_id}
+                </span>
+              </button>
+            ));
+          })()}
         </div>
       )}
 
@@ -338,6 +373,18 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
               placeholder="pl_xxx"
               className="p-1 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900"
             />
+          </div>
+          <div className="flex items-center gap-2 mb-2 text-xs text-gray-500">
+            <span>
+              元数据来源：{detail.cluster.meta_source || 'cms'}（可信度 {detail.cluster.meta_rank ?? 1}）
+            </span>
+            <button
+              onClick={() => enrich(detail.cluster.cluster_id)}
+              disabled={busy}
+              className="px-1.5 py-0.5 rounded bg-emerald-600 text-white disabled:opacity-50 flex items-center gap-1"
+            >
+              <Sparkles className="h-3 w-3" />按豆瓣/TMDB 充实
+            </button>
           </div>
           <table className="w-full text-xs">
             <thead>

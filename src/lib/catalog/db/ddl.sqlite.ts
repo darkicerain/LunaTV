@@ -17,6 +17,8 @@ export const CATALOG_DDL_SQLITE: string[] = [
   episode_count_max INTEGER NOT NULL DEFAULT 0,
   primary_ext_type  TEXT,
   primary_ext_id    TEXT,
+  meta_source       TEXT NOT NULL DEFAULT 'cms',
+  meta_rank         INTEGER NOT NULL DEFAULT 1,
   member_count      INTEGER NOT NULL DEFAULT 0,
   hit_count         INTEGER NOT NULL DEFAULT 0,
   norm_version      INTEGER NOT NULL DEFAULT 1,
@@ -50,7 +52,8 @@ export const CATALOG_DDL_SQLITE: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_cm_cluster ON catalog_members(cluster_id, state)`,
   `CREATE INDEX IF NOT EXISTS idx_cm_state ON catalog_members(state, last_seen_at)`,
 
-  // 3) 外部 ID（L0/L1 判定依据）
+  // 3) 外部 ID（L0/L1 判定依据）。source_key 仅记录"该 ID 从哪个源首次发现"（溯源用，
+  //    可空、不参与约束/判重；判重约束是 (id_type,id_value) → cluster_id）。见 CATALOG_DECISIONS §12 M8。
   `CREATE TABLE IF NOT EXISTS catalog_external_ids (
   id_type    TEXT NOT NULL,
   id_value   TEXT NOT NULL,

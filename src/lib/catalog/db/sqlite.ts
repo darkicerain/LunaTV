@@ -28,6 +28,7 @@ import type {
   ResolveDecision,
   UserMediaRecord
 } from '../types';
+import { metaRank } from '../types';
 
 interface DatabaseSyncLike {
   prepare(sql: string): {
@@ -68,6 +69,8 @@ interface ProfileSearchRow {
   poster: string | null;
   primary_ext_type: string | null;
   primary_ext_id: string | null;
+  meta_source: string | null;
+  meta_rank: number;
   member_count: number;
   hit_count: number;
   state: string;
@@ -127,6 +130,17 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       );
     } catch {
       /* 列已存在 */
+    }
+    // 轻量列迁移（幂等）：元数据取信优先级（CATALOG_DESIGN.md §4.6）
+    for (const ddl of [
+      `ALTER TABLE catalog_profiles ADD COLUMN meta_source TEXT NOT NULL DEFAULT 'cms'`,
+      `ALTER TABLE catalog_profiles ADD COLUMN meta_rank INTEGER NOT NULL DEFAULT 1`
+    ]) {
+      try {
+        this.db.exec(ddl);
+      } catch {
+        /* 列已存在 */
+      }
     }
     const now = Date.now();
     this.setMeta('schema_version', '1');
@@ -202,24 +216,41 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   }
 
   async upsertProfile(p: CatalogProfile): Promise<void> {
+    // 元数据取信优先级（CATALOG_DESIGN.md §4.6）：豆瓣 > TMDB > CMS。
+    // 只有 incoming 的 meta_rank >= 现存 rank 时，展示字段才允许覆盖；
+    // 身份字段（norm_title/season_token 等）仍由归一化结果决定，不参与仲裁。
+    const rank = Math.max(1, metaRank(p.meta_source), p.meta_rank ?? 0);
+    const metaSource = rank >= 3 ? 'douban' : rank === 2 ? 'tmdb' : 'cms';
     this.db
       .prepare(
         `INSERT INTO catalog_profiles (
           cluster_id, canonical_title, norm_title, season_token, year, kind, type_name,
-          poster, episode_count_max, primary_ext_type, primary_ext_id, member_count,
+          poster, episode_count_max, primary_ext_type, primary_ext_id,
+          meta_source, meta_rank, member_count,
           hit_count, norm_version, state, created_at, updated_at, last_confirmed_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(cluster_id) DO UPDATE SET
-          canonical_title = excluded.canonical_title,
-          norm_title = excluded.norm_title,
+          canonical_title = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
+                                 THEN excluded.canonical_title ELSE catalog_profiles.canonical_title END,
+          norm_title = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
+                            THEN excluded.norm_title ELSE catalog_profiles.norm_title END,
           season_token = excluded.season_token,
-          year = excluded.year,
-          kind = excluded.kind,
-          type_name = COALESCE(excluded.type_name, catalog_profiles.type_name),
-          poster = COALESCE(excluded.poster, catalog_profiles.poster),
+          year = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
+                      THEN excluded.year ELSE catalog_profiles.year END,
+          kind = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
+                      THEN excluded.kind ELSE catalog_profiles.kind END,
+          type_name = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
+                           THEN COALESCE(excluded.type_name, catalog_profiles.type_name)
+                           ELSE catalog_profiles.type_name END,
+          poster = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
+                        THEN COALESCE(excluded.poster, catalog_profiles.poster)
+                        ELSE catalog_profiles.poster END,
           episode_count_max = MAX(excluded.episode_count_max, catalog_profiles.episode_count_max),
           primary_ext_type = COALESCE(excluded.primary_ext_type, catalog_profiles.primary_ext_type),
           primary_ext_id = COALESCE(excluded.primary_ext_id, catalog_profiles.primary_ext_id),
+          meta_source = CASE WHEN excluded.meta_rank > catalog_profiles.meta_rank
+                             THEN excluded.meta_source ELSE catalog_profiles.meta_source END,
+          meta_rank = MAX(excluded.meta_rank, catalog_profiles.meta_rank),
           norm_version = excluded.norm_version,
           state = excluded.state,
           updated_at = excluded.updated_at`
@@ -236,6 +267,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         p.episode_count_max ?? 0,
         p.primary_ext_type ?? null,
         p.primary_ext_id ?? null,
+        metaSource,
+        rank,
         p.member_count ?? 0,
         p.hit_count ?? 0,
         p.norm_version ?? normVersion(),
@@ -244,6 +277,65 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         p.updated_at,
         p.last_confirmed_at ?? 0
       );
+  }
+
+  /**
+   * 外部元数据写入（豆瓣/TMDB），按可信度仲裁（§4.6）。
+   * douban(rank 3) 可覆盖 tmdb(rank 2) 与 cms(rank 1)；tmdb 不覆盖 douban。
+   * 只覆盖传入的非空字段，其余保持原值。
+   */
+  async applyEnrichedMeta(
+    clusterId: string,
+    meta: {
+      canonicalTitle?: string;
+      poster?: string;
+      year?: number;
+      typeName?: string;
+    },
+    metaSource: 'douban' | 'tmdb',
+    ts: number
+  ): Promise<boolean> {
+    const rank = metaRank(metaSource);
+    const r = this.db
+      .prepare(
+        `UPDATE catalog_profiles SET
+          canonical_title = COALESCE(?, canonical_title),
+          poster = COALESCE(?, poster),
+          year = COALESCE(NULLIF(?, 0), year),
+          type_name = COALESCE(?, type_name),
+          meta_source = ?,
+          meta_rank = ?,
+          updated_at = ?
+         WHERE cluster_id = ? AND state = 'active' AND meta_rank <= ?`
+      )
+      .run(
+        meta.canonicalTitle || null,
+        meta.poster || null,
+        meta.year ?? 0,
+        meta.typeName || null,
+        metaSource,
+        rank,
+        ts,
+        clusterId,
+        rank
+      );
+    return r.changes > 0;
+  }
+
+  /** 列出缺少外部元数据的档案（默认只挑没有海报的，便于优先处理） */
+  async listProfilesNeedingMeta(limit: number, onlyMissingPoster: boolean): Promise<CatalogProfile[]> {
+    const cap = Math.max(1, Math.min(limit, 500));
+    const where = onlyMissingPoster
+      ? "AND (poster IS NULL OR poster = '')"
+      : "AND meta_rank < 3";
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM catalog_profiles
+         WHERE state = 'active' ${where}
+         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
+      )
+      .all(cap);
+    return rows as CatalogProfile[];
   }
 
   async incrementProfileHit(clusterId: string, ts: number): Promise<void> {
@@ -332,6 +424,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          ON CONFLICT(id_type, id_value) DO UPDATE SET cluster_id = excluded.cluster_id`
       )
       .run(e.id_type, e.id_value, e.cluster_id, e.source_key ?? null, e.created_at);
+  }
+
+  async listExtIds(clusterId: string): Promise<CatalogExternalId[]> {
+    return this.db
+      .prepare('SELECT * FROM catalog_external_ids WHERE cluster_id = ?')
+      .all(clusterId) as CatalogExternalId[];
   }
 
   async addAlias(aliasNorm: string, clusterId: string, aliasType: string): Promise<void> {
@@ -664,11 +762,15 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         source_key: c.sourceKey,
         created_at: now
       });
+      // 主外部 ID 也按可信度选择：douban > tmdb/其它（§4.6，充实元数据时优先取豆瓣）
       this.db
         .prepare(
-          'UPDATE catalog_profiles SET primary_ext_type = ?, primary_ext_id = ? WHERE cluster_id = ? AND primary_ext_id IS NULL'
+          `UPDATE catalog_profiles SET primary_ext_type = ?, primary_ext_id = ?
+           WHERE cluster_id = ?
+             AND (primary_ext_id IS NULL
+                  OR (primary_ext_type <> 'douban' AND ? = 'douban'))`
         )
-        .run(ext.type, ext.value, clusterId);
+        .run(ext.type, ext.value, clusterId, ext.type);
     }
 
     // 审核候选的 right_cluster 此时才存在，回填供人工审核后 merge 使用
@@ -994,7 +1096,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const profileStmt = this.db.prepare(
       `SELECT cluster_id, canonical_title, norm_title, season_token, year, kind,
               type_name, poster, primary_ext_type, primary_ext_id,
-              member_count, hit_count, state
+              meta_source, meta_rank, member_count, hit_count, state
        FROM catalog_profiles WHERE cluster_id = ? AND state = 'active'`
     );
     const memberStmt = this.db.prepare(
@@ -1019,6 +1121,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         poster: p.poster,
         primaryExtType: p.primary_ext_type,
         primaryExtId: p.primary_ext_id,
+        metaSource: p.meta_source,
+        metaRank: p.meta_rank,
         memberCount: p.member_count,
         hitCount: p.hit_count,
         state: p.state,

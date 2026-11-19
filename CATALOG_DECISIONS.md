@@ -198,3 +198,18 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 - 邀请码系统依赖 KV 的 set/scan，CACHE_DB_TYPE=none 时不可用（文档说明）。
 - Turbopack 下 require('node:sqlite') 无效 → SqliteStorage 改用 createRequire（见 §5.6，此处同样处理）。
 - 本项目实测：lunatv.db 建表并迁移（1 播放记录/5 搜索历史/admin_config/login_stats）；登录成功、播放记录读取、后台配置读写走 SQLite；缓存统计 25 项、登录限流走 KVRocks；注册用户落 SQLite。
+
+## 12. 档案元数据取信优先级（用户决策：豆瓣 > TMDB > CMS）
+
+需求：`catalog_profiles` 优先使用豆瓣元数据，豆瓣匹配不到用 TMDB，再没有用 CMS API 的数据。实现见 CATALOG_DESIGN.md §4.6。以下为自主裁量点：
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| M1 | 用 `meta_source`+`meta_rank` 两列做取信标记，而不是仅按 `primary_ext_type` 推断 | `primary_ext_id` 只表示"有外部 ID"，不表示元数据实际来自谁；显式列可审计、可重跑。成本：SQLite 轻量迁移自动补列，旧库无需重建 |
+| M2 | CMS 侧（`ingest`）不直接把 doubanId 记为 douban 取信；只有豆瓣/TMDB **详情获取成功**才升级 rank | 有豆瓣 ID ≠ 拿到了豆瓣的标题/海报；避免"名义豆瓣实际 CMS"。若你希望有 douban_id 即视为豆瓣，改 `upsertProfile` 里 rank 计算即可 |
+| M3 | 仲裁方向：低 rank 永不覆盖高 rank 的展示字段（title/poster/year/type_name）；高 rank 可覆盖低 rank；同 rank 后写赢 | 与"后写赢"的旧行为兼容（同 rank 不变），只在跨源时保护高可信数据 |
+| M4 | 豆瓣服务端获取用 m.douban.com rexxar API（movie→tv 自动切换），不复用 `/api/douban/details` 的 HTML 抓取 + 反爬链 | rexxar 路径是该项目已验证可用的最简服务端路径；HTML 抓取依赖反爬/Puppeteer，批量充实不宜。若豆瓣封禁可改走 `fetchDoubanWithVerification`（成本：在 `fetchDoubanMeta` 换实现） |
+| M5 | TMDB 用 `SiteConfig.TMDBApiKey`（后台"TMDB配置"），未配置时跳过 TMDB 档 | 与现有 TMDB 功能同一配置源，不新增环境变量 |
+| M6 | 触发方式先做成手动：管理页"档案检索"提供"批量充实元数据"（缺海报档案，默认 50 个/批）与单档案"按豆瓣/TMDB 充实"；不做自动（同步后）触发 | 豆瓣接口有反爬风险，自动批量需要限流与失败退避策略，先手动可控。后续可加 `enrichProfiles` 定时任务 |
+| M7 | `applyEnrichedMeta` 只覆盖传入的非空字段；`enrich` 不写 `norm_title`（归一化字段仍由归一化流程管） | 防止外部标题差异破坏判重键；展示标题(canonical)可换，判重键(norm)不可随意换 |
+| M8 | `catalog_external_ids.source_key` 语义澄清（用户提问 #5）：它是"该外部 ID 最初从哪个源发现"的**溯源**字段，可空、不参与任何约束与判重；判重唯一约束是 `(id_type, id_value)` + `cluster_id`。保留它用于排查误并（可回溯 ID 来源） | 无代码改动；如确认不需要可删列（成本：一次迁移） |
