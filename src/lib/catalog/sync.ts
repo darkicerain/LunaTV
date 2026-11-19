@@ -16,6 +16,8 @@ import type { CatalogSourceState, IngestCandidate } from './types';
 const PAGE_TIMEOUT_MS = 15000;
 const DEFAULT_PAGE_DELAY_MS = 400;
 const MAX_RETRY = 3;
+/** 同一轮长跑里，源连续多少轮零进展（每页都失败）就跳过该源 */
+const MAX_STALLED_ROUNDS = 2;
 const STALE_AFTER_MS = 30 * 24 * 3600 * 1000; // 30 天未见 → stale
 const DEAD_AFTER_MS = 90 * 24 * 3600 * 1000; // 90 天未见 → dead
 
@@ -314,13 +316,33 @@ export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): P
   const run = async () => {
     try {
       const targets = sites.filter((s) => !opts.sources?.length || opts.sources.includes(s.key));
+      // 连续多轮毫无进展（如源不可达、每页都超时）→ 本轮长跑跳过该源，避免循环永不终止。
+      // 其游标保持 paused，下次再触发同步时会从原位续跑。
+      const failedRounds = new Map<string, number>();
+      const stalled = new Set<string>();
       let allDone = false;
       while (!allDone && !c.stopRequested) {
         allDone = true;
         for (const site of targets) {
           if (c.stopRequested) break;
+          // 已跳过的源仍视为未完成（保持游标可续），但不阻止本轮收尾
+          if (stalled.has(site.key)) continue;
           const r = await syncSource(site, { ...opts, maxPages: 20 });
-          if (!r.done) allDone = false;
+          if (!r.done) {
+            allDone = false;
+            if (r.pages === 0) {
+              const fails = (failedRounds.get(site.key) ?? 0) + 1;
+              failedRounds.set(site.key, fails);
+              if (fails >= MAX_STALLED_ROUNDS) {
+                stalled.add(site.key);
+                console.warn(
+                  `[catalog] 源 ${site.key} 连续 ${fails} 轮零进展（不可达？），本次长跑跳过；下次启动同步时续跑`
+                );
+              }
+            } else {
+              failedRounds.set(site.key, 0);
+            }
+          }
         }
       }
     } catch (err) {
