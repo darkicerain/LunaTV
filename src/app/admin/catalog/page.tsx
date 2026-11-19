@@ -253,6 +253,122 @@ function ProfileCard({ p, label }: { p: any; label: string }) {
       <div className="text-xs text-gray-500">
         {p.year || '—'} 年 · {p.type_name || p.kind || '—'} · 成员 {p.member_count} · {p.cluster_id}
       </div>
+      <MemberSourcesPanel clusterId={p.cluster_id} />
+    </div>
+  );
+}
+
+/** 待确认队列卡片内：展开查看该档案各源成员的原始元数据与播放直链 */
+function MemberSourcesPanel({ clusterId }: { clusterId: string }) {
+  const [open, setOpen] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [sources, setSources] = useState<any[] | null>(null);
+  const [error, setError] = useState('');
+
+  const fetchSources = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const d = await api(`/api/catalog/cluster/${clusterId}/sources?links=1`);
+      setSources(d.sources || []);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [clusterId]);
+
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && !loaded) {
+      setLoaded(true);
+      fetchSources();
+    }
+  };
+
+  // 主动回源填充直链缓存（POST links），随后再读取
+  const fillLinks = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      await api(`/api/catalog/cluster/${clusterId}/links`, { method: 'POST', body: JSON.stringify({}) });
+      const d = await api(`/api/catalog/cluster/${clusterId}/sources?links=1`);
+      setSources(d.sources || []);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="mt-2">
+      <button
+        onClick={toggle}
+        className="text-xs text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1"
+      >
+        <Play className="h-3 w-3" />
+        {open ? '收起各源元数据/播放直链' : '查看各源元数据/播放直链'}
+      </button>
+      {open && (
+        <div className="mt-1 text-xs">
+          {loading && <div className="text-gray-400">加载中…</div>}
+          {error && <div className="text-red-500">{error}</div>}
+          {!loading && !error && sources !== null && sources.length === 0 && (
+            <div className="text-gray-400">该档案没有成员</div>
+          )}
+          {sources && sources.length > 0 && (
+            <div className="space-y-2">
+              {sources.map((s) => (
+                <div key={`${s.sourceKey}:${s.vodId}`} className="p-2 rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950">
+                  <div className="font-medium">
+                    {s.sourceKey} · {s.vodId}
+                    <span className="ml-2 font-normal text-gray-500">
+                      {s.playable ? '已缓存直链' : '无直链缓存'} · 分集 {s.episodeCount || 0} · {s.state || 'active'}
+                    </span>
+                  </div>
+                  <div className="text-gray-600 dark:text-gray-300">
+                    源标题：{s.rawTitle || '—'}
+                    {s.rawYear ? ` · 源年份：${s.rawYear}` : ''}
+                    {s.remarks ? ` · 备注：${s.remarks}` : ''}
+                  </div>
+                  {s.links && s.links.length > 0 && (
+                    <details className="mt-1">
+                      <summary className="cursor-pointer text-gray-500">
+                        播放直链（{s.links.length} 集{Array.isArray(s.episodeTitles) && s.episodeTitles.length ? '，含分集标题' : ''}）
+                      </summary>
+                      <ol className="mt-1 list-decimal pl-5 max-h-40 overflow-auto break-all">
+                        {s.links.map((l: string, i: number) => (
+                          <li key={i}>
+                            {s.episodeTitles?.[i] ? <span className="text-gray-500">{s.episodeTitles[i]}：</span> : null}
+                            <a
+                              href={l}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sky-600 dark:text-sky-400 hover:underline"
+                            >
+                              {l.length > 120 ? `${l.slice(0, 120)}…` : l}
+                            </a>
+                          </li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
+                </div>
+              ))}
+              <button
+                onClick={fillLinks}
+                disabled={loading}
+                className="px-2 py-1 text-xs rounded bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-50"
+              >
+                回源填充直链
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

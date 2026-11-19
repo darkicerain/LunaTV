@@ -30,8 +30,14 @@ export async function GET(
     sources: sources.map((s) => ({
       sourceKey: s.sourceKey,
       vodId: s.vodId,
+      // 成员级原始元数据（各源自己的标题/年份/备注），供后台人工审核对比
+      rawTitle: s.title,
+      rawYear: s.year,
+      remarks: s.remarks,
       episodeCount: s.episodeCount,
       playable: s.cached,
+      state: s.state,
+      lastSeenAt: s.lastSeenAt,
       links: s.links,
       episodeTitles: s.episodeTitles
     })),
