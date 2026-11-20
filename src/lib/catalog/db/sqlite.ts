@@ -76,6 +76,7 @@ interface ProfileSearchRow {
   language: string | null;
   summary: string | null;
   remarks: string | null;
+  /** 评分不落在 profiles（大表冗余，§18）：检索时从 catalog_external_ids 子查询取回 */
   douban_score: number | null;
   douban_votes: number | null;
   tmdb_score: number | null;
@@ -88,12 +89,27 @@ interface ProfileSearchRow {
   updated_at?: number;
 }
 
-/** 两处检索 SELECT 共用的档案列清单 */
-const PROFILE_HIT_COLUMNS = `cluster_id, canonical_title, norm_title, season_token, year, kind,
-              type_name, poster, primary_ext_type, primary_ext_id,
-              region, language, summary, remarks,
-              douban_score, douban_votes, tmdb_score, tmdb_votes,
-              meta_source, meta_rank, member_count, hit_count, state, updated_at`;
+/**
+ * 两处检索 SELECT 共用的档案列清单（t 为表名或别名前缀）。
+ * 评分/投票数只在 catalog_external_ids 存储，这里以标量子查询附带（CATALOG_DECISIONS §18）。
+ */
+const profileHitColumns = (t: string) => `
+  ${t}.cluster_id, ${t}.canonical_title, ${t}.norm_title, ${t}.season_token, ${t}.year, ${t}.kind,
+  ${t}.type_name, ${t}.poster, ${t}.primary_ext_type, ${t}.primary_ext_id,
+  ${t}.region, ${t}.language, ${t}.summary, ${t}.remarks,
+  (SELECT e.rating FROM catalog_external_ids e
+    WHERE e.cluster_id = ${t}.cluster_id AND e.id_type = 'douban' AND e.rating IS NOT NULL
+    LIMIT 1) AS douban_score,
+  (SELECT e.vote_count FROM catalog_external_ids e
+    WHERE e.cluster_id = ${t}.cluster_id AND e.id_type = 'douban' AND e.vote_count IS NOT NULL
+    LIMIT 1) AS douban_votes,
+  (SELECT e.rating FROM catalog_external_ids e
+    WHERE e.cluster_id = ${t}.cluster_id AND e.id_type = 'tmdb' AND e.rating IS NOT NULL
+    LIMIT 1) AS tmdb_score,
+  (SELECT e.vote_count FROM catalog_external_ids e
+    WHERE e.cluster_id = ${t}.cluster_id AND e.id_type = 'tmdb' AND e.vote_count IS NOT NULL
+    LIMIT 1) AS tmdb_votes,
+  ${t}.meta_source, ${t}.meta_rank, ${t}.member_count, ${t}.hit_count, ${t}.state, ${t}.updated_at`;
 
 /** 把档案行 + 成员行组装为 CatalogSearchHit */
 function toSearchHit(
@@ -194,19 +210,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         /* 列已存在 */
       }
     }
-    // 轻量列迁移（幂等）：地区/语言/简介/备注 + 评分字段（见 CATALOG_DECISIONS §17）
+    // 轻量列迁移（幂等）：地区/语言/简介/备注 + 外部 ID 评分（见 CATALOG_DECISIONS §17/§18）
     for (const ddl of [
       `ALTER TABLE catalog_profiles ADD COLUMN region TEXT`,
       `ALTER TABLE catalog_profiles ADD COLUMN language TEXT`,
       `ALTER TABLE catalog_profiles ADD COLUMN summary TEXT`,
       `ALTER TABLE catalog_profiles ADD COLUMN remarks TEXT`,
-      `ALTER TABLE catalog_profiles ADD COLUMN douban_score REAL`,
-      `ALTER TABLE catalog_profiles ADD COLUMN douban_votes INTEGER`,
-      `ALTER TABLE catalog_profiles ADD COLUMN tmdb_score REAL`,
-      `ALTER TABLE catalog_profiles ADD COLUMN tmdb_votes INTEGER`,
-      `ALTER TABLE catalog_members ADD COLUMN region TEXT`,
-      `ALTER TABLE catalog_members ADD COLUMN language TEXT`,
-      `ALTER TABLE catalog_members ADD COLUMN summary TEXT`,
       `ALTER TABLE catalog_external_ids ADD COLUMN rating REAL`,
       `ALTER TABLE catalog_external_ids ADD COLUMN vote_count INTEGER`
     ]) {
@@ -214,6 +223,23 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         this.db.exec(ddl);
       } catch {
         /* 列已存在 */
+      }
+    }
+    // 轻量列回退（幂等，§18）：members 不再冗余地区/语言/简介；
+    // profiles 不再冗余评分（评分只存 catalog_external_ids，检索时 JOIN 取回）
+    for (const ddl of [
+      `ALTER TABLE catalog_members DROP COLUMN region`,
+      `ALTER TABLE catalog_members DROP COLUMN language`,
+      `ALTER TABLE catalog_members DROP COLUMN summary`,
+      `ALTER TABLE catalog_profiles DROP COLUMN douban_score`,
+      `ALTER TABLE catalog_profiles DROP COLUMN douban_votes`,
+      `ALTER TABLE catalog_profiles DROP COLUMN tmdb_score`,
+      `ALTER TABLE catalog_profiles DROP COLUMN tmdb_votes`
+    ]) {
+      try {
+        this.db.exec(ddl);
+      } catch {
+        /* 列不存在（已回退或从未创建） */
       }
     }
     // 索引迁移（幂等）：按年份检索（CATALOG_DECISIONS §15）
@@ -317,10 +343,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           cluster_id, canonical_title, norm_title, season_token, year, kind, type_name,
           poster, episode_count_max, primary_ext_type, primary_ext_id,
           region, language, summary, remarks,
-          douban_score, douban_votes, tmdb_score, tmdb_votes,
           meta_source, meta_rank, member_count,
           hit_count, norm_version, state, created_at, updated_at, last_confirmed_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(cluster_id) DO UPDATE SET
           canonical_title = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
                                  THEN excluded.canonical_title ELSE catalog_profiles.canonical_title END,
@@ -347,10 +372,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
                          THEN COALESCE(excluded.summary, catalog_profiles.summary)
                          ELSE catalog_profiles.summary END,
           remarks = COALESCE(excluded.remarks, catalog_profiles.remarks),
-          douban_score = COALESCE(excluded.douban_score, catalog_profiles.douban_score),
-          douban_votes = COALESCE(excluded.douban_votes, catalog_profiles.douban_votes),
-          tmdb_score = COALESCE(excluded.tmdb_score, catalog_profiles.tmdb_score),
-          tmdb_votes = COALESCE(excluded.tmdb_votes, catalog_profiles.tmdb_votes),
           episode_count_max = MAX(excluded.episode_count_max, catalog_profiles.episode_count_max),
           primary_ext_type = COALESCE(excluded.primary_ext_type, catalog_profiles.primary_ext_type),
           primary_ext_id = COALESCE(excluded.primary_ext_id, catalog_profiles.primary_ext_id),
@@ -377,10 +398,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         p.language ?? null,
         p.summary ?? null,
         p.remarks ?? null,
-        p.douban_score ?? null,
-        p.douban_votes ?? null,
-        p.tmdb_score ?? null,
-        p.tmdb_votes ?? null,
         metaSource,
         rank,
         p.member_count ?? 0,
@@ -411,8 +428,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       actors?: string[];
       directors?: string[];
       genres?: string[];
-      score?: number;
-      voteCount?: number;
     },
     metaSource: 'douban' | 'tmdb',
     ts: number
@@ -427,9 +442,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         ts
       );
     }
+    // 评分只写 catalog_external_ids（enrich 里经 addExtId 写回），profiles 不冗余（§18）
     const rank = metaRank(metaSource);
-    const scoreCol = metaSource === 'douban' ? 'douban_score' : 'tmdb_score';
-    const votesCol = metaSource === 'douban' ? 'douban_votes' : 'tmdb_votes';
     const r = this.db
       .prepare(
         `UPDATE catalog_profiles SET
@@ -440,8 +454,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           region = COALESCE(?, region),
           language = COALESCE(?, language),
           summary = COALESCE(?, summary),
-          ${scoreCol} = COALESCE(?, ${scoreCol}),
-          ${votesCol} = COALESCE(?, ${votesCol}),
           meta_source = ?,
           meta_rank = ?,
           updated_at = ?
@@ -455,8 +467,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         meta.region || null,
         meta.language || null,
         meta.summary || null,
-        meta.score ?? null,
-        meta.voteCount ?? null,
         metaSource,
         rank,
         ts,
@@ -696,17 +706,14 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     this.db
       .prepare(
         `INSERT INTO catalog_members (
-          source_key, vod_id, cluster_id, raw_title, raw_year, remarks, region, language, summary,
+          source_key, vod_id, cluster_id, raw_title, raw_year, remarks,
           episode_group_cnt, has_ext_id, first_seen_at, last_seen_at, hit_count, miss_streak, state
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(source_key, vod_id) DO UPDATE SET
           cluster_id = excluded.cluster_id,
           raw_title = excluded.raw_title,
           raw_year = excluded.raw_year,
           remarks = COALESCE(excluded.remarks, catalog_members.remarks),
-          region = COALESCE(excluded.region, catalog_members.region),
-          language = COALESCE(excluded.language, catalog_members.language),
-          summary = COALESCE(excluded.summary, catalog_members.summary),
           episode_group_cnt = excluded.episode_group_cnt,
           has_ext_id = excluded.has_ext_id,
           last_seen_at = excluded.last_seen_at,
@@ -721,9 +728,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         m.raw_title,
         m.raw_year ?? 0,
         m.remarks ?? null,
-        m.region ?? null,
-        m.language ?? null,
-        m.summary ?? null,
         m.episode_group_cnt ?? 0,
         m.has_ext_id ?? 0,
         m.first_seen_at,
@@ -868,17 +872,27 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       evidence.push(`people:${overlap}`);
     }
 
-    // 评分接近度（CATALOG_DECISIONS §17）：CMS 自带的豆瓣评分与档案豆瓣评分接近，
+    // 评分接近度（CATALOG_DECISIONS §17/§18）：CMS 自带的豆瓣评分与档案豆瓣评分接近，
     // 是"同一部作品"的弱证据；差异过大则轻微减分。
+    // 档案评分不在 profiles 上，按需从 catalog_external_ids 取一条。
     const cmsScore = Number(c.doubanScore ?? 0);
-    if (cmsScore > 0 && p.douban_score && p.douban_score > 0) {
-      const diff = Math.abs(cmsScore - p.douban_score);
-      if (diff <= 0.5) {
-        score += 0.05;
-        evidence.push('score~');
-      } else if (diff >= 3) {
-        score -= 0.05;
-        evidence.push('score-diff');
+    if (cmsScore > 0) {
+      const row = this.db
+        .prepare(
+          `SELECT rating FROM catalog_external_ids
+           WHERE cluster_id = ? AND id_type = 'douban' AND rating IS NOT NULL LIMIT 1`
+        )
+        .get(p.cluster_id) as { rating: number } | undefined;
+      const profileScore = Number(row?.rating ?? 0);
+      if (profileScore > 0) {
+        const diff = Math.abs(cmsScore - profileScore);
+        if (diff <= 0.5) {
+          score += 0.05;
+          evidence.push('score~');
+        } else if (diff >= 3) {
+          score -= 0.05;
+          evidence.push('score-diff');
+        }
       }
     }
 
@@ -1102,7 +1116,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         language: c.language ?? null,
         summary: c.summary ?? null,
         remarks: c.remarks ?? null,
-        douban_score: c.doubanScore && c.doubanScore > 0 ? c.doubanScore : null,
         member_count: 0,
         hit_count: 0,
         norm_version: normVersion(),
@@ -1123,9 +1136,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       raw_title: c.title,
       raw_year: norm.year,
       remarks: c.remarks ?? null,
-      region: c.region ?? null,
-      language: c.language ?? null,
-      summary: c.summary ?? null,
       episode_group_cnt: c.episodeGroupCount ?? 0,
       has_ext_id: this.extIdsOf(c).length > 0 ? 1 : 0,
       first_seen_at: now,
@@ -1136,7 +1146,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     });
 
     // 已有档案：CMS 的地区/语言/简介只补空，不覆盖豆瓣/TMDB 已写入的值；
-    // remarks 与豆瓣评分随最新采集数据更新（vod_douban_score 与档案豆瓣分在 scoreCandidate 中比对）
+    // remarks 随最新采集数据更新。评分只存 catalog_external_ids（§18），
+    // 已识别豆瓣 ID 的档案把 CMS 评分写入 external_ids.rating 供判重/展示复用。
     if (!created) {
       this.db
         .prepare(
@@ -1144,8 +1155,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
              region = COALESCE(region, ?),
              language = COALESCE(language, ?),
              summary = COALESCE(summary, ?),
-             remarks = COALESCE(?, remarks),
-             douban_score = COALESCE(douban_score, ?)
+             remarks = COALESCE(?, remarks)
            WHERE cluster_id = ?`
         )
         .run(
@@ -1153,9 +1163,17 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           c.language ?? null,
           c.summary ?? null,
           c.remarks ?? null,
-          c.doubanScore && c.doubanScore > 0 ? c.doubanScore : null,
           clusterId
         );
+    }
+    const doubanId = typeof c.doubanId === 'string' ? c.doubanId : '';
+    if (doubanId && c.doubanScore && c.doubanScore > 0) {
+      this.db
+        .prepare(
+          `UPDATE catalog_external_ids SET rating = COALESCE(rating, ?)
+           WHERE id_type = 'douban' AND id_value = ?`
+        )
+        .run(c.doubanScore, doubanId);
     }
 
     // CMS 侧的演员/导演（vod_actor/vod_director）也入库；不覆盖外部高优先级来源的标记
@@ -1509,7 +1527,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     if (ids.size === 0) return [];
 
     const profileStmt = this.db.prepare(
-      `SELECT ${PROFILE_HIT_COLUMNS}
+      `SELECT ${profileHitColumns('catalog_profiles')}
        FROM catalog_profiles WHERE cluster_id = ? AND state = 'active'`
     );
     const memberStmt = this.db.prepare(
@@ -1638,11 +1656,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
 
     // 空条件即 browse 模式：按热度返回全库分页
 
-    const sql = `SELECT p.cluster_id, p.canonical_title, p.norm_title, p.season_token, p.year,
-                        p.kind, p.type_name, p.poster, p.primary_ext_type, p.primary_ext_id,
-                        p.region, p.language, p.summary, p.remarks,
-                        p.douban_score, p.douban_votes, p.tmdb_score, p.tmdb_votes,
-                        p.meta_source, p.meta_rank, p.member_count, p.hit_count, p.state, p.updated_at
+    const sql = `SELECT ${profileHitColumns('p')}
                  FROM catalog_profiles p
                  WHERE ${[...where, ...join].join(' AND ')}
                  ORDER BY p.hit_count DESC, p.member_count DESC, p.updated_at DESC

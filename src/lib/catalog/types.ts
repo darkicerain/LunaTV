@@ -43,12 +43,6 @@ export interface CatalogProfile {
   summary?: string | null;
   /** 更新状态备注（如"更新至20集"/"已完结"），取信优先级同展示字段 */
   remarks?: string | null;
-  /** 豆瓣评分与评价人数（豆瓣 rating.value / rating.count） */
-  douban_score?: number | null;
-  douban_votes?: number | null;
-  /** TMDB 评分与评价数（vote_average / vote_count） */
-  tmdb_score?: number | null;
-  tmdb_votes?: number | null;
   /** 展示元数据来源与其优先级（见 META_SOURCE_RANK） */
   meta_source?: MetaSource | string;
   meta_rank?: number;
@@ -68,10 +62,6 @@ export interface CatalogMember {
   raw_title: string;
   raw_year: number;
   remarks?: string | null;
-  /** CMS 侧的地区/语言/简介（vod_area / vod_lang / vod_content） */
-  region?: string | null;
-  language?: string | null;
-  summary?: string | null;
   episode_group_cnt: number;
   has_ext_id: number;
   first_seen_at: number;

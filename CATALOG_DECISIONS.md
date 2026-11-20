@@ -302,3 +302,14 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | D8 | 前台展示：catalogHitsToSearchResults 透传 catalog_meta{doubanScore,tmdbScore,updatedAt,region}；新增 `CatalogCardMeta` 组件渲染 分类 · 更新日期 · 豆瓣分 · TMDB分 + remarks 行；CatalogSearchPanel 与 /adult 网格的 VideoCard 不再传 source_name（去掉"ok/lz"源徽标） | 用户任务 3。卡片本体不改（VideoCard 被多页共用），在卡片下方追加 meta 行，风险最小 |
 | D9 | /browse 移除 TMDB演员 Tab（按钮、结果分支、tmdbActor* 状态与 TMDBFilterPanel 引用整体删除；searchType 联合类型去 'tmdb-actor'） | 用户任务 4。TMDB 人物检索依赖外部接口，与"只走本地"方向不符 |
 
+
+## 18. 元数据冗余回退（成员表瘦身、评分只存外部 ID 表、VideoCard 内聚渲染）
+
+用户复盘 §17 后的三点修正：(1) catalog_members 不需要补齐 region/language/summary——采集到的数据直接和 profile 对比即可；(2) catalog_profiles 上的 douban_score/douban_votes/tmdb_score/tmdb_votes 是冗余字段（大表占空间），只保留 catalog_external_ids 中的 rating/vote_count，查询时多写一句 SQL；(3) 删除独立组件 CatalogCardMeta，改为改造 VideoCard。
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| R1 | `catalog_members` 删除 region/language/summary 列（CREATE 与 upsertMember 同步去掉）；initTables 增加幂等 `ALTER TABLE ... DROP COLUMN` 回退块（try/catch 吞"列不存在"，SQLite 3.35+） | members 只是采集侧的中转对照数据；地区/语言/简介的权威副本在 profiles（meta 仲裁后），无需每行重复存 |
+| R2 | `catalog_profiles` 删除 4 个评分列；评分唯一存储为 `catalog_external_ids.rating/vote_count`（(id_type,id_value) 主键）。检索列清单函数 `profileHitColumns(t)` 用标量子查询按 cluster_id+id_type 附带 douban_score/douban_votes/tmdb_score/tmdb_votes 别名，输出接口 CatalogSearchHit 不变 | 单源评分与外部 ID 一一对应，冗余到 4 万+ 行的大表浪费；profiles 上有 idx_cei_cluster 索引，子查询代价可控 |
+| R3 | 判重的评分接近度信号（§17 D5）改为从 catalog_external_ids 取档案侧豆瓣分；ingest 时若候选自带 doubanId 且 CMS 有 vod_douban_score，仅当该 external_id 尚无 rating 时补写（COALESCE），豆瓣 enrich 值优先 | 保持判重信号不丢失，同时不在 profiles 落任何评分 |
+| R4 | 删除 `CatalogCardMeta.tsx`；VideoCard 新增可选 prop `catalogMeta{typeName,updatedAt,doubanScore,tmdbScore}`，在标题区后渲染小字 meta 行（分类 · 更新日期 · 豆瓣分 · TMDB分），remarks 徽章沿用原有逻辑 | 用户："应当改造 videocard，而不是新增一个卡片"。catalogMeta 为可选 prop，其他页面（历史记录/收藏/豆瓣页）行为不变 |

@@ -1,6 +1,7 @@
-/* eslint-disable @typescript-eslint/no-explicit-any,react-hooks/exhaustive-deps,@typescript-eslint/no-empty-function */
+/* eslint-disable react-hooks/exhaustive-deps */
 
-import { ExternalLink, Heart, Link, PlayCircleIcon, Radio, Star, Trash2, Sparkles, Bell, BellRing } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Bell, BellRing,ExternalLink, Heart, Link, PlayCircleIcon, Radio, Sparkles, Star, Trash2 } from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import React, {
@@ -13,29 +14,23 @@ import React, {
   useOptimistic,
   useState,
 } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 
-import { useLongPress } from '@/hooks/useLongPress';
-import { useToggleFavoriteMutation } from '@/hooks/useFavoritesMutations';
-import { useToggleReminderMutation } from '@/hooks/useRemindersMutations';
-import { useDeletePlayRecordMutation } from '@/hooks/usePlayRecordsMutations';
-import { useIsFavoritedQuery } from '@/hooks/useFavoritesQuery';
-import { useIsRemindedQuery } from '@/hooks/useRemindersQuery';
 import { isAIRecommendFeatureDisabled } from '@/lib/ai-recommend.client';
 import {
-  deleteFavorite,
-  deletePlayRecord,
-  deleteReminder,
   generateStorageKey,
-  saveFavorite,
-  saveReminder,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
-import { processImageUrl, isSeriesCompleted } from '@/lib/utils';
+import { isSeriesCompleted,processImageUrl } from '@/lib/utils';
+import { useToggleFavoriteMutation } from '@/hooks/useFavoritesMutations';
+import { useIsFavoritedQuery } from '@/hooks/useFavoritesQuery';
+import { useLongPress } from '@/hooks/useLongPress';
+import { useDeletePlayRecordMutation } from '@/hooks/usePlayRecordsMutations';
+import { useToggleReminderMutation } from '@/hooks/useRemindersMutations';
+import { useIsRemindedQuery } from '@/hooks/useRemindersQuery';
 
+import AIRecommendModal from '@/components/AIRecommendModal';
 import { ImagePlaceholder } from '@/components/ImagePlaceholder';
 import MobileActionSheet from '@/components/MobileActionSheet';
-import AIRecommendModal from '@/components/AIRecommendModal';
 
 export interface VideoCardProps {
   id?: string;
@@ -59,6 +54,13 @@ export interface VideoCardProps {
   origin?: 'vod' | 'live';
   remarks?: string; // 备注信息（如"已完结"、"更新至20集"等）
   releaseDate?: string; // 上映日期 (YYYY-MM-DD)，用于即将上映内容
+  /** 本地目录卡片附加信息（CATALOG_DECISIONS §18）：分类/更新日期/豆瓣、TMDB 评分 */
+  catalogMeta?: {
+    typeName?: string | null;
+    updatedAt?: number | null;
+    doubanScore?: number | null;
+    tmdbScore?: number | null;
+  };
   priority?: boolean; // 图片加载优先级（用于首屏可见图片）
   aiEnabled?: boolean; // AI功能是否启用（从父组件传递）
   aiCheckComplete?: boolean; // AI权限检测是否完成（从父组件传递）
@@ -98,6 +100,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
     origin = 'vod',
     remarks,
     releaseDate,
+    catalogMeta,
     priority = false,
     aiEnabled: aiEnabledProp,
     aiCheckComplete: aiCheckCompleteProp,
@@ -1634,6 +1637,26 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
               ></div>
             </div>
           </div>
+
+          {/* 本地目录卡片：分类 / 更新日期 / 豆瓣、TMDB 评分（§18） */}
+          {catalogMeta && (() => {
+            const fmtCardDate = (ts: number) => {
+              const d = new Date(ts);
+              const p = (n: number) => String(n).padStart(2, '0');
+              return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+            };
+            const metaParts: string[] = [];
+            if (catalogMeta.typeName) metaParts.push(catalogMeta.typeName);
+            if (catalogMeta.updatedAt) metaParts.push(`更新 ${fmtCardDate(catalogMeta.updatedAt)}`);
+            if (catalogMeta.doubanScore) metaParts.push(`豆瓣 ${catalogMeta.doubanScore.toFixed(1)}`);
+            if (catalogMeta.tmdbScore) metaParts.push(`TMDB ${catalogMeta.tmdbScore.toFixed(1)}`);
+            if (!metaParts.length) return null;
+            return (
+              <div className='mt-1 text-[11px] leading-tight text-gray-500 dark:text-gray-400'>
+                <div className='truncate'>{metaParts.join(' · ')}</div>
+              </div>
+            );
+          })()}
 
           {config.showSourceName && source_name && (() => {
             // 智能显示source_name：如果有上映状态标记，优先显示状态；否则显示来源

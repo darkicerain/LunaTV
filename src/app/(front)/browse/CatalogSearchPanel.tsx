@@ -12,8 +12,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { SearchResult } from '@/lib/types';
 
-import CatalogCardMeta from '@/components/CatalogCardMeta';
 import VideoCard from '@/components/VideoCard';
+
+/** 从 catalogHitsToSearchResults 透传的 catalog_meta 组装 VideoCard 的目录信息行 */
+function catalogMetaOf(item: SearchResult) {
+  const meta = (item as SearchResult & { catalog_meta?: Record<string, unknown> }).catalog_meta;
+  if (!meta) return undefined;
+  return {
+    typeName: item.type_name ?? null,
+    updatedAt: (meta.updatedAt as number | null) ?? null,
+    doubanScore: (meta.doubanScore as number | null) ?? null,
+    tmdbScore: (meta.tmdbScore as number | null) ?? null
+  };
+}
 
 const KINDS: Array<{ value: string; label: string }> = [
   { value: '', label: '全部' },
@@ -261,6 +272,7 @@ export default function CatalogSearchPanel({
                     remarks={first.remarks || undefined}
                     douban_id={first.douban_id}
                     from="search"
+                    catalogMeta={catalogMetaOf(first)}
                     type={
                       kind === 'movie'
                         ? 'movie'
@@ -269,8 +281,6 @@ export default function CatalogSearchPanel({
                           : 'movie'
                     }
                   />
-                  {/* 任务 3：不展示视频源，改展示分类/更新日期/双评分/remarks */}
-                  <CatalogCardMeta item={first} />
                 </div>
               );
             })}

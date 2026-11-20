@@ -13,10 +13,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { SearchResult } from '@/lib/types';
 
-import CatalogCardMeta from '@/components/CatalogCardMeta';
 import PageLayout from '@/components/PageLayout';
 import VideoCard from '@/components/VideoCard';
 import VirtualGrid from '@/components/VirtualGrid';
+
+/** 从 catalogHitsToSearchResults 透传的 catalog_meta 组装 VideoCard 的目录信息行 */
+function catalogMetaOf(item: SearchResult) {
+  const meta = (item as SearchResult & { catalog_meta?: Record<string, unknown> }).catalog_meta;
+  if (!meta) return undefined;
+  return {
+    typeName: item.type_name ?? null,
+    updatedAt: (meta.updatedAt as number | null) ?? null,
+    doubanScore: (meta.doubanScore as number | null) ?? null,
+    tmdbScore: (meta.tmdbScore as number | null) ?? null
+  };
+}
 
 const PAGE_SIZE = 24;
 
@@ -232,9 +243,8 @@ export default function AdultChannelPage() {
                 from="search"
                 type="tv"
                 priority={index < 30}
+                catalogMeta={catalogMetaOf(item.first)}
               />
-              {/* 任务 3：不展示视频源，改展示分类/更新日期/双评分/remarks */}
-              <CatalogCardMeta item={item.first} />
             </div>
           )}
         />
