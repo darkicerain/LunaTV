@@ -52,33 +52,54 @@ export async function GET(request: NextRequest) {
         enabled: true
       };
     });
-    // 无 ttype 分类树的源：从前几页条目的 type_id/type_name 聚合分类树（决策 §16 D1）
+    // 无 ttype 分类树的源：先尝试苹果cms标准 `ac=list` 的 class 分类树；
+    // 仍拿不到再从前几页条目的 type_id/type_name 聚合（决策 §16 D1）
     let aggregatedFromItems = false;
+    let fromClassTree = false;
     if (categories.length === 0) {
-      const seen = new Map<string, string>();
-      const collect = (payload: any) => {
-        const arr = Array.isArray(payload?.list) ? payload.list : Array.isArray(payload?.data) ? payload.data : [];
-        for (const r of arr) {
-          const id = String(r?.type_id ?? '');
-          const name = String(r?.type_name ?? '').trim();
-          if (name) seen.set(id || name, name);
-        }
-      };
-      collect(data);
-      for (let pg = 2; pg <= 3; pg++) {
-        try {
-          collect(await fetchTtl(`${api}${api.includes('?') ? '&' : '?'}ac=videolist&pg=${pg}`, 15000));
-        } catch {
-          break;
-        }
+      const toMapping = (raw: any[]): SourceCategoryMapping[] =>
+        raw
+          .map((t: any) => ({
+            id: String(t?.type_id ?? t?.id ?? ''),
+            name: String(t?.type_name ?? t?.name ?? '').trim(),
+            kind: kindFromTypeName(String(t?.type_name ?? t?.name ?? '')),
+            enabled: true
+          }))
+          .filter((c) => c.name);
+      try {
+        const listData = await fetchTtl(`${api}${api.includes('?') ? '&' : '?'}ac=list`, 15000);
+        const classTree = Array.isArray(listData?.class) ? listData.class : [];
+        categories = toMapping(classTree);
+        fromClassTree = categories.length > 0;
+      } catch {
+        /* ac=list 不支持：回退条目聚合 */
       }
-      categories = [...seen.entries()].map(([id, name]) => ({
-        id,
-        name,
-        kind: kindFromTypeName(name),
-        enabled: true
-      }));
-      aggregatedFromItems = categories.length > 0;
+      if (categories.length === 0) {
+        const seen = new Map<string, string>();
+        const collect = (payload: any) => {
+          const arr = Array.isArray(payload?.list) ? payload.list : Array.isArray(payload?.data) ? payload.data : [];
+          for (const r of arr) {
+            const id = String(r?.type_id ?? '');
+            const name = String(r?.type_name ?? '').trim();
+            if (name) seen.set(id || name, name);
+          }
+        };
+        collect(data);
+        for (let pg = 2; pg <= 6; pg++) {
+          try {
+            collect(await fetchTtl(`${api}${api.includes('?') ? '&' : '?'}ac=videolist&pg=${pg}`, 15000));
+          } catch {
+            break;
+          }
+        }
+        categories = [...seen.entries()].map(([id, name]) => ({
+          id,
+          name,
+          kind: kindFromTypeName(name),
+          enabled: true
+        }));
+        aggregatedFromItems = categories.length > 0;
+      }
     }
     return NextResponse.json({
       ok: true,
@@ -86,7 +107,8 @@ export async function GET(request: NextRequest) {
       total,
       sample: list.length > 0,
       categories,
-      supportsTtype: rawTypes.length > 0,
+      // ac=list 的 class 树与 ttype 一样是完整分类树，前端按"识别到分类"展示
+      supportsTtype: rawTypes.length > 0 || fromClassTree,
       aggregatedFromItems
     });
   } catch (err) {

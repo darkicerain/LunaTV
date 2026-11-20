@@ -266,7 +266,7 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 
 | # | 决定 | 理由 / 成本 |
 |---|---|---|
-| D1 | `GET /api/catalog/source/probe`：源无 `ttype` 时，从首页列表 + 第 2~3 页条目的 `type_id/type_name` 聚合分类树返回（`aggregatedFromItems: true`）；`SourceCategoryEditor` 显示"已从条目分类聚合 N 个分类" | lzizy1 类苹果cms源不返回 ttype，但条目自带分类字段；聚合让这类源也能做分类映射 |
+| D1 | `GET /api/catalog/source/probe`：源无 `ttype` 时，先请求苹果cms标准的 `ac=list` 读 `class` 完整分类树（lzizy1 实测 40 个分类，与 ttype 等同，UI 按"识别到分类"展示）；仍为空再从前 5 页条目的 `type_id/type_name` 聚合（`aggregatedFromItems: true`） | 最初只从前 3 页条目聚合，只能覆盖采样页出现过的分类（lzizy1 仅 14 个，实际 40 个）；`ac=list` 是苹果cms通用约定，一次请求即得全量分类树，条目聚合仅作兜底 |
 | D2 | 同步过滤：无 ttype（按条目自身分类遍历，t===null）且源配置了 categories 时，条目按自身 `type_name` 匹配映射（name 或 id），未映射或 `enabled=false` → 该条目不入库 | 用户："没有配置映射的条目不入库"。此前该形态源会绕过分类过滤全量入库 |
 | D3 | 新增 `src/lib/catalog/source-kinds.ts::sourceHasKind(source, kind)`：源的品类能力 = categories 中存在启用且映射到该 kind 的分类（kind 为空时按 kindFromTypeName 兜底）。读取路径保留旧 `is_adult`/`type` 字段只读兼容（is_adult→adult、type==='shortdrama'→short） | 用户："取消视频源的字段，统一由分类映射管理"。存量配置无 categories 时旧字段兜底，行为不断档；写路径全部删除 |
 | D4 | `SourceConfig.is_adult/type` 在 `admin.types.ts` 标记 @deprecated；`/api/admin/source` 的 add/update 不再接收写入，`update_adult/batch_mark_adult/batch_unmark_adult/batch_mark_shortdrama/batch_mark_vod` action 删除；后台源列表的成人开关/短剧徽标/批量标记按钮/表单 checkbox 全部移除，列表徽标改为按 categories（经 sourceHasKind）只读展示；导出 JSON 的 is_adult/type 由分类映射派生（保持旧导入格式兼容）；导入忽略这两个旧字段 | 单一事实来源。导出兼容旧格式便于跨版本迁移 |
