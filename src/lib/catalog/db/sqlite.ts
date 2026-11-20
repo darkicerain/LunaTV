@@ -1472,8 +1472,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       whereParams.push(norm, `${norm}%`, like, norm, `${norm}%`);
     }
 
-    // 无任何筛选条件时不返回全库，避免误用
-    if (join.length === 0 && !kw && !q.kind && !q.year && !q.yearFrom && !q.yearTo) return [];
+    // 空条件即 browse 模式：按热度返回全库分页
 
     const sql = `SELECT p.cluster_id, p.canonical_title, p.norm_title, p.season_token, p.year,
                         p.kind, p.type_name, p.poster, p.primary_ext_type, p.primary_ext_id,

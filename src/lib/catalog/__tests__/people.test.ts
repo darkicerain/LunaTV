@@ -112,8 +112,9 @@ describe('catalog store: people / tags / 筛选', () => {
     const byYear = store.searchProfilesFiltered({ yearFrom: 2021, yearTo: 2022 });
     expect(byYear).toHaveLength(1);
 
-    // 无筛选条件时返回空（避免误用全库）
-    expect(store.searchProfilesFiltered({})).toEqual([]);
+    // 空条件为 browse 模式：按热度返回全库分页
+    const browse = store.searchProfilesFiltered({});
+    expect(browse).toHaveLength(2);
   });
 
   it('listPersonSuggestions / listTagSuggestions 前缀补全并按热度排序', async () => {

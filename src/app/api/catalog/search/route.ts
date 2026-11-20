@@ -51,7 +51,9 @@ export async function GET(request: NextRequest) {
     filters.kind || filters.typeName || filters.actor || filters.director || filters.tag ||
       filters.year || filters.yearFrom || filters.yearTo
   );
-  if (!q && !hasFilter) return NextResponse.json({ error: '缺少查询词' }, { status: 400 });
+  // 空关键词且无筛选条件：browse 模式，按热度分页浏览全库（只走本地目录，不回源）
+  const isBrowse = !q && !hasFilter;
+  if (isBrowse) mode = 'catalog';
 
   const store = getCatalogStore();
 
@@ -61,7 +63,7 @@ export async function GET(request: NextRequest) {
   if (store && mode !== 'live') {
     let hits: CatalogSearchHit[] = [];
     try {
-      hits = hasFilter
+      hits = hasFilter || isBrowse
         ? store.searchProfilesFiltered({ query: q, ...filters, limit, offset })
         : offset === 0
           ? store.searchProfiles(q, limit)

@@ -1,4 +1,4 @@
-/* eslint-disable no-console */
+ 
 'use client';
 
 /**
@@ -10,8 +10,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import VideoCard from '@/components/VideoCard';
 import type { SearchResult } from '@/lib/types';
+
+import VideoCard from '@/components/VideoCard';
 
 const KINDS: Array<{ value: string; label: string }> = [
   { value: '', label: '全部' },
@@ -72,17 +73,8 @@ export default function CatalogSearchPanel({
     [kind, query, actor, director, tag, year]
   );
 
-  const hasCondition = Boolean(
-    kind || query.trim() || actor || director || tag || year
-  );
-
   const load = useCallback(
     async (off: number, replace: boolean) => {
-      if (!hasCondition) {
-        setResults([]);
-        setHasMore(false);
-        return;
-      }
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
@@ -100,7 +92,7 @@ export default function CatalogSearchPanel({
         setLoading(false);
       }
     },
-    [buildUrl, hasCondition]
+    [buildUrl]
   );
 
   // 条件变化时重新搜索
@@ -250,14 +242,9 @@ export default function CatalogSearchPanel({
         </div>
       )}
 
-      {/* 结果 */}
-      {!hasCondition ? (
-        <div className="text-center text-gray-500 dark:text-gray-400 py-12">
-          选择一个品类，或在上方搜索框输入标题关键词；也可用演员/标签/年份筛选
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3">
+      {/* 结果：无条件时 browse 模式按热度展示全库 */}
+      <div>
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3">
             {grouped.map(([key, group]) => {
               const first = group[0];
               return (
@@ -304,8 +291,7 @@ export default function CatalogSearchPanel({
               </button>
             </div>
           )}
-        </>
-      )}
+      </div>
     </div>
   );
 }
