@@ -123,16 +123,16 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
         ];
       });
     }
-    // 成人入口：站点级开关开启时显示（走本地目录，/browse?kind=adult）
+    // 成人入口：站点级开关开启时显示（成人频道页，数据走本地目录）
     if (runtimeConfig?.SHOW_ADULT_CONTENT) {
       setNavItems((prevItems) => {
-        if (prevItems.some((item) => item.href === '/browse?kind=adult')) return prevItems;
+        if (prevItems.some((item) => item.href === '/adult')) return prevItems;
         return [
           ...prevItems,
           {
             icon: Star,
             label: '成人',
-            href: '/browse?kind=adult',
+            href: '/adult',
             activeGradient: 'bg-gradient-to-r from-rose-500 to-red-500',
             activeTextColor: 'text-white',
             hoverBg: 'hover:bg-rose-500/20',

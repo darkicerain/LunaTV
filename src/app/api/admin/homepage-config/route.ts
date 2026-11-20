@@ -34,6 +34,7 @@ export async function POST(request: NextRequest) {
       showNewAnime,
       showHotVariety,
       showHotShortDramas,
+      showHotAdults,
     } = body;
 
     const config = await getConfig();
@@ -47,6 +48,8 @@ export async function POST(request: NextRequest) {
       showNewAnime: showNewAnime ?? true,
       showHotVariety: showHotVariety ?? true,
       showHotShortDramas: showHotShortDramas ?? true,
+      // 成人模块默认关闭（依赖站点级成人内容开关与目录数据）
+      showHotAdults: showHotAdults ?? config.HomePageConfig?.showHotAdults ?? false,
     };
 
     await db.saveAdminConfig(config);
@@ -85,7 +88,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      config: config.HomePageConfig || {
+      config: {
         showHeroBanner: true,
         showContinueWatching: true,
         showUpcomingReleases: true,
@@ -94,6 +97,8 @@ export async function GET(request: NextRequest) {
         showNewAnime: true,
         showHotVariety: true,
         showHotShortDramas: true,
+        showHotAdults: false,
+        ...(config.HomePageConfig || {}),
       },
     });
   } catch (error) {

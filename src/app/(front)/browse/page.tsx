@@ -2,10 +2,10 @@
 'use client';
 
 /**
- * 本地目录浏览页（CATALOG_DECISIONS §15）
- * /browse?kind=adult|movie|tv|anime|doc|short —— 按品类浏览本地目录，
- * 并支持按演员/导演/标签/年份筛选（数据来自 catalog_people/catalog_tags）。
- * 首页导航的"成人"入口指向 /browse?kind=adult。
+ * 影视搜索页（CATALOG_DECISIONS §16 D3）
+ * /browse?kind=adult|movie|tv|anime|doc|short —— 基于本地目录索引的影视搜索/筛选页，
+ * 支持按演员/导演/标签/年份筛选（数据来自 catalog_people/catalog_tags）。
+ * 导航"影视搜索"入口指向本页；"成人"入口指向 /adult 频道页。
  */
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -188,8 +188,8 @@ function BrowseContent() {
   const setTitle = (v: string) => {
     if (v) return `筛选结果`;
     return KINDS.find((k) => k.value === kind)?.label
-      ? `浏览 · ${KINDS.find((k) => k.value === kind)!.label}`
-      : '浏览';
+      ? `影视搜索 · ${KINDS.find((k) => k.value === kind)!.label}`
+      : '影视搜索';
   };
 
   return (

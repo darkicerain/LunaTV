@@ -23,7 +23,21 @@ import {
 } from '@/lib/bangumi.client';
 import { getDoubanCategories } from '@/lib/douban.client';
 import { getRecommendedShortDramas } from '@/lib/shortdrama.client';
-import { DoubanItem, ShortDramaItem } from '@/lib/types';
+import { DoubanItem, SearchResult, ShortDramaItem } from '@/lib/types';
+
+/** 首页成人模块：从本地目录索引取热门成人内容 */
+async function getHotAdults(limit = 12): Promise<SearchResult[]> {
+  try {
+    const res = await fetch(
+      `/api/catalog/search?kind=adult&mode=catalog&limit=${limit}&offset=0`
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.results) ? data.results : [];
+  } catch {
+    return [];
+  }
+}
 
 // ============================================================================
 // 类型定义
@@ -35,6 +49,7 @@ export interface HomePageConfig {
   showHotVariety?: boolean;
   showNewAnime?: boolean;
   showHotShortDramas?: boolean;
+  showHotAdults?: boolean;
 }
 
 export interface HomePageData {
@@ -43,6 +58,7 @@ export interface HomePageData {
   hotVarietyShows: DoubanItem[];
   hotAnime: DoubanItem[];
   hotShortDramas: ShortDramaItem[];
+  hotAdults: SearchResult[];
   bangumiCalendar: BangumiCalendarData[];
 }
 
@@ -102,6 +118,7 @@ export function useHomePageQueries(config?: HomePageConfig): HomePageQueriesResu
     showHotVariety: config?.showHotVariety ?? true,
     showNewAnime: config?.showNewAnime ?? true,
     showHotShortDramas: config?.showHotShortDramas ?? true,
+    showHotAdults: config?.showHotAdults ?? false,
   }), [config]);
 
   // 使用 useCallback 缓存 combine 函数，避免每次渲染都重新创建
@@ -112,6 +129,7 @@ export function useHomePageQueries(config?: HomePageConfig): HomePageQueriesResu
       varietyResult,
       animeResult,
       shortDramasResult,
+      adultsResult,
       bangumiResult,
     ] = results;
 
@@ -124,6 +142,7 @@ export function useHomePageQueries(config?: HomePageConfig): HomePageQueriesResu
         varietyResult.data?.code === 200 ? varietyResult.data.list : [],
       hotAnime: animeResult.data?.code === 200 ? animeResult.data.list : [],
       hotShortDramas: shortDramasResult.data || [],
+      hotAdults: adultsResult.data || [],
       bangumiCalendar: bangumiResult.data || [],
     };
 
@@ -212,7 +231,16 @@ export function useHomePageQueries(config?: HomePageConfig): HomePageQueriesResu
         retry: 2,
         enabled: enabledConfig.showHotShortDramas, // 🔥 根据配置决定是否执行查询
       },
-      // 6. 番剧日历 - 总是启用，因为新番放送模块需要它
+      // 6. 成人热门（本地目录 kind=adult）
+      {
+        queryKey: ['catalog', 'home', 'adult'],
+        queryFn: () => getHotAdults(),
+        staleTime: 10 * 60 * 1000,
+        gcTime: 30 * 60 * 1000,
+        retry: 1,
+        enabled: enabledConfig.showHotAdults,
+      },
+      // 7. 番剧日历 - 总是启用，因为新番放送模块需要它
       {
         queryKey: ['bangumi', 'calendar'],
         queryFn: () => GetBangumiCalendarData(),

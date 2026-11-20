@@ -259,3 +259,29 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | D9 | 检索：`searchProfilesFiltered(query,kind,actor,director,tag,year/yearFrom/yearTo)` 全部 AND 组合；人物/标签先 norm 精确、失败降级 LIKE 包含；`GET /api/catalog/search` 增加同名参数（有筛选参数时强制 mode=catalog）；`GET /api/catalog/suggest` 供补全（按关联档案热度排序） | 筛选无法回源（外部 ID/年份等本地已有），与 §14"只走本地"一致 |
 | D10 | 前台新页 `/browse`：品类标签 + 标题/演员/导演/标签/年份筛选（走 /api/catalog/search catalog 模式，分页 offset）；首页/侧栏/移动导航在 `SiteConfig.ShowAdultContent=true` 时显示"成人"入口（`/browse?kind=adult`），经 `RUNTIME_CONFIG.SHOW_ADULT_CONTENT` 下发 | 用户要求"首页导航添加成人"。复用现有成人内容权限体系（不引入第二套开关）；未开启时导航不出现 |
 | D11 | 统计接口增加 people/tags 计数 | 管理页可观察新索引规模 |
+
+## 16. 源分类聚合、品类字段统一、成人频道与后台信息架构（用户需求 6 项）
+
+需求：(1) probe 无 ttype 时从条目 class（type_id/type_name）聚合分类树，未映射分类不入库；(2) 取消视频源 is_adult/type 字段，统一由分类映射管理；(3) 成人导航页参照短剧频道页，现 /browse 页作为影视搜索页；(4) 全站播放统计放后台首页；(5) 首页添加成人模块 + 后台【首页模块配置】开关；(6) 后台左侧导航删除顶级【配置管理】，二级分组提升为顶级。
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| D1 | `GET /api/catalog/source/probe`：源无 `ttype` 时，从首页列表 + 第 2~3 页条目的 `type_id/type_name` 聚合分类树返回（`aggregatedFromItems: true`）；`SourceCategoryEditor` 显示"已从条目分类聚合 N 个分类" | lzizy1 类苹果cms源不返回 ttype，但条目自带分类字段；聚合让这类源也能做分类映射 |
+| D2 | 同步过滤：无 ttype（按条目自身分类遍历，t===null）且源配置了 categories 时，条目按自身 `type_name` 匹配映射（name 或 id），未映射或 `enabled=false` → 该条目不入库 | 用户："没有配置映射的条目不入库"。此前该形态源会绕过分类过滤全量入库 |
+| D3 | 新增 `src/lib/catalog/source-kinds.ts::sourceHasKind(source, kind)`：源的品类能力 = categories 中存在启用且映射到该 kind 的分类（kind 为空时按 kindFromTypeName 兜底）。读取路径保留旧 `is_adult`/`type` 字段只读兼容（is_adult→adult、type==='shortdrama'→short） | 用户："取消视频源的字段，统一由分类映射管理"。存量配置无 categories 时旧字段兜底，行为不断档；写路径全部删除 |
+| D4 | `SourceConfig.is_adult/type` 在 `admin.types.ts` 标记 @deprecated；`/api/admin/source` 的 add/update 不再接收写入，`update_adult/batch_mark_adult/batch_unmark_adult/batch_mark_shortdrama/batch_mark_vod` action 删除；后台源列表的成人开关/短剧徽标/批量标记按钮/表单 checkbox 全部移除，列表徽标改为按 categories（经 sourceHasKind）只读展示；导出 JSON 的 is_adult/type 由分类映射派生（保持旧导入格式兼容）；导入忽略这两个旧字段 | 单一事实来源。导出兼容旧格式便于跨版本迁移 |
+| D5 | 消费方统一改 `sourceHasKind`：config.getAvailableApiSites 成人过滤、proxy/cms 成人源拦截、tvbox 列表/搜索、shortdrama 4 个 API + shortdrama.server.ts（'short'） | 与 D3 一致 |
+| D6 | 新页 `/adult`（成人频道）：参照短剧频道页结构（标题+搜索框+网格），数据走 `/api/catalog/search?kind=adult&mode=catalog` 分页；导航三处（ModernNav/Sidebar/MobileBottomNav）成人入口 href 从 `/browse?kind=adult` 改为 `/adult` | 用户："成人导航下的页面参照短剧频道页面" |
+| D7 | `/browse` 页重新定位全站"影视搜索"入口：导航"搜索"改为"影视搜索"指向 `/browse`（MobileHeader/Sidebar 搜索按钮同步）；页面标题文案改"影视搜索"；旧 `/search` 页保留（网盘/YouTube/B站/演员等聚合搜索仍从这里进入，AI 推荐/播放器"搜索该影片"等深链不变） | 用户："现在的页面作为影视搜索页面"。/search 承载非影视功能，不宜整体废弃 |
+| D8 | 后台总览页（/admin 无 section 分支）新增 `AdminPlayStatsCard`：复用现成 `/api/admin/play-stats`，展示总播放/总时长/用户/日周活/今日新增 + 近7天趋势柱图 + Top5 来源，"查看详情"链接到前台 /play-stats；localstorage 存储模式（API 400）显示降级提示 | 用户："全站播放统计放后台首页"。零新后端 |
+| D9 | 首页成人模块：HomePageConfig 增 `showHotAdults`（可选字段，默认 false）；首页模块配置 UI 增开关（默认关）；`useHomePageQueries` 增查询 `/api/catalog/search?kind=adult&mode=catalog&limit=12`；HomeClient 在热门短节后渲染"成人热门" section（VideoCard 横滑行，查看更多→/adult），仅 showHotAdults 且目录有数据时显示 | 用户："首页也添加成人模块并添加后台开关"。默认关闭避免未配置目录时首页出现空块 |
+| D10 | 后台左侧导航扁平化：删除"配置管理"一级项，`ADMIN_SECTION_GROUPS` 各分组（站点与界面/播放源/用户与登录/功能扩展/系统运维）直接作为顶级可展开项 | 用户："删除顶级目录【配置管理】，二级设为顶级"。少一层级，直达配置页 |
+
+### 待确认项（自主决定的默认，用户可改）
+
+| # | 事项 | 当前默认 | 备选 |
+|---|---|---|---|
+| C1 | /search 旧搜索页去留 | 保留（聚合搜索功能仍需要入口，只是主导航不再指向它） | 完全下线 /search，把聚合搜索能力并入 /browse |
+| C2 | 首页成人模块默认排序 | 目录 kind=adult 按更新时间/入库顺序（search 接口现状） | 按播放热度排序（需要 join 播放记录，跨用户聚合） |
+| C3 | /adult 页是否需要分类标签行（仿短剧的二级分类标签） | 未加（成人子类目混乱，先提供搜索） | 按源侧 type_name 聚合出标签行（需要目录暴露成人子分类统计接口） |
+| C4 | 旧配置中的 is_adult/type 字段清理 | 保留在存量 JSON 中（只读兼容），不做一次性迁移 | 提供启动时一次性迁移：把旧字段折算进 categories 映射后删除 |

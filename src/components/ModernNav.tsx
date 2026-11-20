@@ -67,8 +67,8 @@ export default function ModernNav({ showAIButton = false, onAIButtonClick }: Mod
     },
     {
       icon: Search,
-      label: '搜索',
-      href: '/search',
+      label: '影视搜索',
+      href: '/browse',
       color: 'text-blue-500',
       gradient: 'from-blue-500 to-cyan-500',
     },
@@ -134,8 +134,8 @@ export default function ModernNav({ showAIButton = false, onAIButtonClick }: Mod
       if (index > -1) newItems.splice(index, 1);
     }
 
-    // 成人 - 根据站点级 SHOW_ADULT_CONTENT 动态控制（/browse?kind=adult，走本地目录）
-    const adultHref = '/browse?kind=adult';
+    // 成人 - 根据站点级 SHOW_ADULT_CONTENT 动态控制（成人频道页，数据走本地目录）
+    const adultHref = '/adult';
     const hasAdultInMenu = newItems.some((item) => item.href === adultHref);
     if (runtimeConfig?.SHOW_ADULT_CONTENT && !hasAdultInMenu) {
       newItems.push({

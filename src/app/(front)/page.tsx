@@ -18,6 +18,7 @@ export default async function Home() {
     showNewAnime: true,
     showHotVariety: true,
     showHotShortDramas: true,
+    showHotAdults: false,
   };
 
   // 🔥 不再进行服务端 prefetch，让所有数据在客户端加载

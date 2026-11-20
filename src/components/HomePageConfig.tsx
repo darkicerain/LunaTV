@@ -23,6 +23,7 @@ const HomePageConfig = ({ config, refreshConfig }: HomePageConfigProps) => {
     showNewAnime: true,
     showHotVariety: true,
     showHotShortDramas: true,
+    showHotAdults: false,
   });
 
   useEffect(() => {
@@ -36,6 +37,7 @@ const HomePageConfig = ({ config, refreshConfig }: HomePageConfigProps) => {
         showNewAnime: config.HomePageConfig.showNewAnime ?? true,
         showHotVariety: config.HomePageConfig.showHotVariety ?? true,
         showHotShortDramas: config.HomePageConfig.showHotShortDramas ?? true,
+        showHotAdults: config.HomePageConfig.showHotAdults ?? false,
       });
     }
   }, [config]);
@@ -78,6 +80,7 @@ const HomePageConfig = ({ config, refreshConfig }: HomePageConfigProps) => {
       showNewAnime: true,
       showHotVariety: true,
       showHotShortDramas: true,
+      showHotAdults: false,
     });
   };
 
@@ -168,6 +171,11 @@ const HomePageConfig = ({ config, refreshConfig }: HomePageConfigProps) => {
             checked={homePageSettings.showHotShortDramas}
             onChange={(checked) => setHomePageSettings(prev => ({ ...prev, showHotShortDramas: checked }))}
             label='热门短剧'
+          />
+          <ToggleSwitch
+            checked={homePageSettings.showHotAdults}
+            onChange={(checked) => setHomePageSettings(prev => ({ ...prev, showHotAdults: checked }))}
+            label='成人热门（需开启站点成人内容开关且已同步成人目录）'
           />
         </div>
 

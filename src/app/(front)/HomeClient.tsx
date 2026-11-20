@@ -60,6 +60,7 @@ interface HomeState {
     showNewAnime: boolean;
     showHotVariety: boolean;
     showHotShortDramas: boolean;
+    showHotAdults?: boolean;
   };
 }
 
@@ -142,6 +143,7 @@ function HomeClient({ initialConfig }: {
     showNewAnime: boolean;
     showHotVariety: boolean;
     showHotShortDramas: boolean;
+    showHotAdults?: boolean;
   }
 }) {
   // 🎯 优化：使用 useTransition 让 tab 切换不阻塞 UI
@@ -163,12 +165,14 @@ function HomeClient({ initialConfig }: {
     showHotVariety: initialConfig.showHotVariety,
     showNewAnime: initialConfig.showNewAnime,
     showHotShortDramas: initialConfig.showHotShortDramas,
+    showHotAdults: initialConfig.showHotAdults ?? false,
   }), [
     initialConfig.showHotMovies,
     initialConfig.showHotTvShows,
     initialConfig.showHotVariety,
     initialConfig.showNewAnime,
     initialConfig.showHotShortDramas,
+    initialConfig.showHotAdults,
   ]);
 
   // 🎯 优化：使用 useReducer 合并本地状态
@@ -299,6 +303,7 @@ function HomeClient({ initialConfig }: {
   }, [homeData?.hotShortDramas, state.hotShortDramas, homeFetching]);
 
   const bangumiCalendarData = Array.isArray(homeData?.bangumiCalendar) ? homeData.bangumiCalendar : [];
+  const hotAdults = Array.isArray(homeData?.hotAdults) ? homeData.hotAdults : [];
 
   // 🚀 Memoize HeroBanner items to prevent unnecessary re-renders
   // HeroBanner uses React.memo, but items array is recreated on every render
@@ -1628,6 +1633,40 @@ function HomeClient({ initialConfig }: {
                         className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
                       />
                     ))}
+                </ScrollableRow>
+              </section>
+              )}
+
+              {/* 成人热门（本地目录 kind=adult） */}
+              {state.homePageConfig.showHotAdults && hotAdults.length > 0 && (
+              <section className='mb-8'>
+                <div className='mb-4 flex items-center justify-between'>
+                  <SectionTitle title="成人热门" icon={Sparkles} iconColor="text-rose-600" />
+                  <Link
+                    href='/adult'
+                    className='flex items-center text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 transition-colors'
+                  >
+                    查看更多
+                    <ChevronRight className='w-4 h-4 ml-1' />
+                  </Link>
+                </div>
+                <ScrollableRow enableVirtualization={true}>
+                  {hotAdults.map((item, index) => (
+                    <VideoCard
+                      key={`${item.source}-${item.id}-${index}`}
+                      id={item.id}
+                      title={item.title}
+                      poster={item.poster}
+                      year={item.year}
+                      episodes={0}
+                      source={item.source}
+                      source_name={item.source_name}
+                      remarks={item.remarks || undefined}
+                      douban_id={item.douban_id}
+                      from="search"
+                      type="tv"
+                    />
+                  ))}
                 </ScrollableRow>
               </section>
               )}
