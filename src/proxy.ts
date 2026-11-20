@@ -446,7 +446,8 @@ function handleAuthFailure(
  */
 const GUEST_BROWSABLE_PAGES = [
   '/',
-  '/search',
+  '/browse',
+  '/adult',
   '/play',
   '/douban',
   '/shortdrama',

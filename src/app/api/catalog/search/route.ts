@@ -39,6 +39,7 @@ export async function GET(request: NextRequest) {
   // 筛选参数（CATALOG_DECISIONS §15）：任一存在时走筛选检索
   const filters = {
     kind: searchParams.get('kind') || undefined,
+    typeName: searchParams.get('type_name') || undefined,
     actor: searchParams.get('actor') || undefined,
     director: searchParams.get('director') || undefined,
     tag: searchParams.get('tag') || undefined,
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
     yearTo: Number(searchParams.get('year_to')) || undefined
   };
   const hasFilter = Boolean(
-    filters.kind || filters.actor || filters.director || filters.tag ||
+    filters.kind || filters.typeName || filters.actor || filters.director || filters.tag ||
       filters.year || filters.yearFrom || filters.yearTo
   );
   if (!q && !hasFilter) return NextResponse.json({ error: '缺少查询词' }, { status: 400 });

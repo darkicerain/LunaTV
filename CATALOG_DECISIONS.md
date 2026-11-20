@@ -281,7 +281,7 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 
 | # | 事项 | 当前默认 | 备选 |
 |---|---|---|---|
-| C1 | /search 旧搜索页去留 | 保留（聚合搜索功能仍需要入口，只是主导航不再指向它） | 完全下线 /search，把聚合搜索能力并入 /browse |
+| C1 | /search 旧搜索页去留 | ✅已实施（用户选"完全下线"）：/search 路由删除，聚合搜索页（影视资源/网盘/YouTube/B站/TMDB演员）整体迁至 `/browse`；原 /browse 本地目录检索降级为 /browse 页内"🗂️ 本地目录"Tab（`browse/CatalogSearchPanel.tsx` 组件，`type=catalog` URL 直达）；所有 `/search?q=` 深链（AI 推荐、播放器、选集、播放错误提示）改指 `/browse?q=`；proxy 游客白名单 `/search`→`/browse` 并补 `/adult` | — |
 | C2 | 首页成人模块默认排序 | 目录 kind=adult 按更新时间/入库顺序（search 接口现状） | 按播放热度排序（需要 join 播放记录，跨用户聚合） |
-| C3 | /adult 页是否需要分类标签行（仿短剧的二级分类标签） | 未加（成人子类目混乱，先提供搜索） | 按源侧 type_name 聚合出标签行（需要目录暴露成人子分类统计接口） |
-| C4 | 旧配置中的 is_adult/type 字段清理 | 保留在存量 JSON 中（只读兼容），不做一次性迁移 | 提供启动时一次性迁移：把旧字段折算进 categories 映射后删除 |
+| C3 | /adult 页是否需要分类标签行（仿短剧的二级分类标签） | ✅已实施（用户选"需要"）：新增 `store.listKindTypeNames(kind)`（按 type_name GROUP BY 计数，LIMIT 50）+ `/api/catalog/categories?kind=` 接口（免登录）；`/api/catalog/search` 与 ProfileFilterQuery 支持 `type_name` 精确过滤；/adult 页顶部仿短剧页加分类标签行（含"全部"与计数，选中后按 type_name 筛选） | — |
+| C4 | 旧配置中的 is_adult/type 字段清理 | ✅已实施（用户选"完全删除"）：`SourceConfig.is_adult/type` 字段从类型定义彻底删除；后台源列表/导出 JSON 不再包含或派生这两个字段；`sourceHasKind` 删除旧字段兜底，只按 categories 分类映射判定（未配置 categories 的旧源不再具备 adult/short 能力）；订阅同步不再写入 `type:'vod'` | — |

@@ -83,10 +83,6 @@ export interface AdminConfig {
     detail?: string;
     from: 'config' | 'custom';
     disabled?: boolean;
-    /** @deprecated 旧字段，品类属性已由 categories 分类映射表达；仅为读取存量配置保留 */
-    is_adult?: boolean;
-    /** @deprecated 旧字段，同上 */
-    type?: 'vod' | 'shortdrama';
     weight?: number; // 优先级权重：0-100，数字越大优先级越高，默认50。播放时先按权重排序，同权重再按测速结果
     /** 源分类 → 本地 kind 映射（CATALOG_DECISIONS §15/§16）。为空时按分类名关键词兜底推断，未列出的分类不入库 */
     categories?: {

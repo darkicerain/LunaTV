@@ -192,6 +192,8 @@ export interface IMCatalogStoreApi {
   /* ---------- 档案检索（只读） ---------- */
   searchProfiles(query: string, limit?: number): CatalogSearchHit[];
   searchProfilesFiltered(q: ProfileFilterQuery): CatalogSearchHit[];
+  /** 某个 kind 下各源侧分类（type_name）的档案计数（成人频道分类标签行，§16 C3） */
+  listKindTypeNames(kind: string): Array<{ name: string; count: number }>;
   listPersonSuggestions(prefix: string, limit?: number): Array<{ name: string; count: number }>;
   listTagSuggestions(prefix: string, limit?: number): Array<{ name: string; count: number }>;
 

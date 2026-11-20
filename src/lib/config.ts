@@ -104,7 +104,7 @@ export function refineConfig(adminConfig: AdminConfig): AdminConfig {
       existingSource.name = site.name;
       existingSource.api = site.api;
       existingSource.detail = site.detail;
-      // 保留用户手动设置的 from、type、is_adult、disabled 等字段
+      // 保留用户手动设置的 from、disabled、categories 等字段
     } else {
       // 添加新的订阅源
       currentApiSites.set(key, {
@@ -114,7 +114,6 @@ export function refineConfig(adminConfig: AdminConfig): AdminConfig {
         detail: site.detail,
         from: 'config',
         disabled: false,
-        type: 'vod', // 默认为普通视频类型
       });
     }
   });
@@ -831,7 +830,7 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
   // 过滤掉禁用的源，如果未启用成人内容则同时过滤掉成人资源
   const allApiSites = config.SourceConfig.filter((s) => {
     if (s.disabled) return false;
-    // 成人属性由源分类映射（或旧 is_adult 字段兼容）统一判定
+    // 成人属性由源分类映射统一判定
     if (!showAdultContent && sourceHasKind(s, 'adult')) return false;
     return true;
   });

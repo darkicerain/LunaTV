@@ -365,7 +365,7 @@ export function formatAIResponseWithLinks(
  * 生成搜索URL
  */
 export function generateSearchUrl(title: string): string {
-  return `/search?q=${encodeURIComponent(title)}`;
+  return `/browse?q=${encodeURIComponent(title)}`;
 }
 
 // 存储每个元素的事件处理器，避免重复绑定

@@ -1381,6 +1381,10 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       where.push('p.kind = ?');
       whereParams.push(q.kind);
     }
+    if (q.typeName) {
+      where.push('p.type_name = ?');
+      whereParams.push(q.typeName);
+    }
     if (q.year && q.year > 0) {
       where.push('p.year = ?');
       whereParams.push(q.year);
@@ -1484,6 +1488,25 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const hits = this.buildHits(rows);
     hits.sort((a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount);
     return hits;
+  }
+
+  /**
+   * 某个 kind 下各源侧分类名（type_name）的档案计数（§16 C3）。
+   * 用于成人频道等频道页的分类标签行；type_name 为空的档案不计数。
+   */
+  listKindTypeNames(kind: string): Array<{ name: string; count: number }> {
+    if (!kind) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT p.type_name AS name, COUNT(*) AS count
+         FROM catalog_profiles p
+         WHERE p.state = 'active' AND p.kind = ? AND p.type_name IS NOT NULL AND p.type_name <> ''
+         GROUP BY p.type_name
+         ORDER BY count DESC
+         LIMIT 50`
+      )
+      .all(kind) as Array<{ name: string; count: number }>;
+    return rows;
   }
 
   private buildHits(rows: ProfileSearchRow[]): CatalogSearchHit[] {

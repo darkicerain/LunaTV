@@ -55,7 +55,7 @@ export default function PlayErrorDisplay({ error, videoTitle }: PlayErrorDisplay
           <button
             onClick={() =>
               videoTitle
-                ? router.push(`/search?q=${encodeURIComponent(videoTitle)}`)
+                ? router.push(`/browse?q=${encodeURIComponent(videoTitle)}`)
                 : router.back()
             }
             className='w-full px-6 py-3 bg-linear-to-r from-green-500 to-emerald-600 text-white rounded-xl font-medium hover:from-green-600 hover:to-emerald-700 transform hover:scale-105 transition-all duration-200 shadow-lg hover:shadow-xl'

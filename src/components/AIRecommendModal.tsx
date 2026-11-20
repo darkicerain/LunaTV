@@ -627,7 +627,7 @@ export default function AIRecommendModal({ isOpen, onClose, context, welcomeMess
 
   const handleMovieSelect = useCallback((movie: MovieRecommendation) => {
     const searchQuery = encodeURIComponent(movie.title);
-    router.push(`/search?q=${searchQuery}`);
+    router.push(`/browse?q=${searchQuery}`);
     onClose();
   }, [router, onClose]);
 

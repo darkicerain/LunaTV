@@ -232,6 +232,8 @@ export interface ProfileFilterQuery {
   query?: string;
   /** 品类过滤（movie/tv/anime/doc/short/adult），可空 */
   kind?: string;
+  /** 源侧分类名（type_name）精确过滤（CATALOG_DECISIONS §16 C3：成人页分类标签行） */
+  typeName?: string;
   /** 演员名（精确 norm 匹配优先，其次 LIKE） */
   actor?: string;
   /** 导演名 */

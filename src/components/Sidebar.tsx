@@ -259,7 +259,7 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
                   handleSearchClick();
                   setActive('/browse');
                 }}
-                data-active={active === '/browse' || active === '/search'}
+                data-active={active === '/browse'}
                 className={`group relative flex items-center rounded-lg px-2 py-2 pl-4 text-gray-700 hover:bg-linear-to-r hover:from-blue-50 hover:to-cyan-50 hover:text-blue-600 data-[active=true]:bg-linear-to-r data-[active=true]:from-blue-500/20 data-[active=true]:to-cyan-500/20 data-[active=true]:text-blue-700 font-medium transition-all duration-200 min-h-[40px] dark:text-gray-300 dark:hover:from-blue-500/10 dark:hover:to-cyan-500/10 dark:hover:text-blue-400 dark:data-[active=true]:from-blue-500/15 dark:data-[active=true]:to-cyan-500/15 dark:data-[active=true]:text-blue-400 ${isCollapsed ? 'w-full max-w-none mx-0' : 'mx-0'
                   } gap-3 justify-start hover:shadow-md hover:shadow-blue-500/10 data-[active=true]:shadow-lg data-[active=true]:shadow-blue-500/20`}
               >
@@ -272,7 +272,7 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
                   </span>
                 )}
                 {/* 激活状态的左侧边框指示器 */}
-                <div className='absolute left-0 top-1/2 -translate-y-1/2 w-1 h-0 bg-linear-to-b from-blue-500 to-cyan-500 rounded-r-full transition-all duration-200 data-[active=true]:h-8 opacity-0 data-[active=true]:opacity-100' data-active={active === '/browse' || active === '/search'}></div>
+                <div className='absolute left-0 top-1/2 -translate-y-1/2 w-1 h-0 bg-linear-to-b from-blue-500 to-cyan-500 rounded-r-full transition-all duration-200 data-[active=true]:h-8 opacity-0 data-[active=true]:opacity-100' data-active={active === '/browse'}></div>
               </Link>
             </nav>
 

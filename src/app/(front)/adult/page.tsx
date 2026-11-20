@@ -2,12 +2,13 @@
 'use client';
 
 /**
- * 成人频道页（CATALOG_DECISIONS §16 D3）
- * 页面结构参照短剧频道页（搜索 + 虚拟网格 + 无限滚动），
- * 数据走本地目录索引 /api/catalog/search?kind=adult。
+ * 成人频道页（CATALOG_DECISIONS §16 D3 / C3）
+ * 页面结构参照短剧频道页（搜索 + 分类标签行 + 虚拟网格 + 无限滚动），
+ * 数据走本地目录索引 /api/catalog/search?kind=adult，
+ * 分类标签来自 /api/catalog/categories?kind=adult（按档案 type_name 聚合）。
  */
 
-import { Search } from 'lucide-react';
+import { Filter, Search } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import PageLayout from '@/components/PageLayout';
@@ -22,8 +23,15 @@ interface GroupedCard {
   first: SearchResult;
 }
 
+interface CategoryTag {
+  name: string;
+  count: number;
+}
+
 export default function AdultChannelPage() {
   const [searchQuery, setSearchQuery] = useState('');
+  const [categories, setCategories] = useState<CategoryTag[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState('');
   const [groups, setGroups] = useState<GroupedCard[]>([]);
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -45,6 +53,7 @@ export default function AdultChannelPage() {
         sp.set('limit', String(PAGE_SIZE));
         sp.set('offset', String(off));
         if (searchQuery.trim()) sp.set('q', searchQuery.trim());
+        if (selectedCategory) sp.set('type_name', selectedCategory);
         const res = await fetch(`/api/catalog/search?${sp.toString()}`, {
           signal: ac.signal,
         });
@@ -71,9 +80,9 @@ export default function AdultChannelPage() {
         setInitialLoad(false);
       }
     },
-    // groups 通过函数式更新使用；仅在 off=0 replace 流程经由搜索/初始加载调用
+    // groups 通过函数式更新使用；仅在 off=0 replace 流程经由搜索/分类切换调用
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [searchQuery]
+    [searchQuery, selectedCategory]
   );
 
   // 搜索词变化时重新加载
@@ -83,9 +92,24 @@ export default function AdultChannelPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchQuery]);
 
-  // 初次加载
+  // 分类切换时立即重新加载
   useEffect(() => {
     void load(0, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCategory]);
+
+  // 初次加载：分类标签 + 首页数据
+  useEffect(() => {
+    void load(0, true);
+    void (async () => {
+      try {
+        const res = await fetch('/api/catalog/categories?kind=adult');
+        const data = await res.json();
+        setCategories(Array.isArray(data.categories) ? data.categories : []);
+      } catch {
+        setCategories([]);
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -130,6 +154,56 @@ export default function AdultChannelPage() {
           </div>
         </div>
 
+        {/* 分类标签行（按档案 type_name 聚合，§16 C3） */}
+        {categories.length > 0 && (
+          <div className='mb-6'>
+            <div className="flex items-center space-x-2.5 mb-4">
+              <div className="w-9 h-9 rounded-xl bg-linear-to-br from-rose-500 via-rose-600 to-pink-500 flex items-center justify-center shadow-lg shadow-rose-500/30">
+                <Filter className="h-4 w-4 text-white" />
+              </div>
+              <span className="text-base font-bold text-gray-900 dark:text-gray-100">
+                分类筛选
+              </span>
+              <div className="flex-1"></div>
+              <span className="text-xs px-2.5 py-1 rounded-full bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 font-medium">
+                {categories.length} 个分类
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                onClick={() => setSelectedCategory('')}
+                className={`rounded-xl px-5 py-2.5 text-sm font-medium transition-all duration-300 ${
+                  selectedCategory === ''
+                    ? 'bg-linear-to-r from-rose-500 via-rose-600 to-pink-500 text-white shadow-lg shadow-rose-500/40'
+                    : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-2 border-gray-200 dark:border-gray-700 hover:border-rose-300 dark:hover:border-rose-600 hover:shadow-md'
+                }`}
+              >
+                全部
+              </button>
+              {categories.map((c) => (
+                <button
+                  key={c.name}
+                  onClick={() => setSelectedCategory(c.name)}
+                  className={`rounded-xl px-5 py-2.5 text-sm font-medium transition-all duration-300 ${
+                    selectedCategory === c.name
+                      ? 'bg-linear-to-r from-rose-500 via-rose-600 to-pink-500 text-white shadow-lg shadow-rose-500/40'
+                      : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border-2 border-gray-200 dark:border-gray-700 hover:border-rose-300 dark:hover:border-rose-600 hover:shadow-md'
+                  }`}
+                >
+                  {c.name}
+                  <span
+                    className={`ml-1.5 text-xs ${
+                      selectedCategory === c.name ? 'text-white/80' : 'text-gray-400'
+                    }`}
+                  >
+                    {c.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 内容网格 */}
         <VirtualGrid
           items={groups}
@@ -140,7 +214,7 @@ export default function AdultChannelPage() {
             if (hasMore && !loading) void load(offset, false);
           }}
           endReachedThreshold={3}
-          restoreKey={`adult:${searchQuery.trim()}`}
+          restoreKey={`adult:${selectedCategory}:${searchQuery.trim()}`}
           renderItem={(item, index) => (
             <VideoCard
               id={item.first.id}

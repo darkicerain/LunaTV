@@ -432,8 +432,6 @@ interface DataSource {
   detail?: string;
   disabled?: boolean;
   from: 'config' | 'custom';
-  is_adult?: boolean; // 旧字段（只读兼容，不再由 UI/API 写入）
-  type?: 'vod' | 'shortdrama'; // 旧字段（只读兼容）
   weight?: number; // 优先级权重：0-100，数字越大优先级越高，默认50
   categories?: SourceCategoryRow[]; // 源分类→本地 kind 映射（CATALOG_DECISIONS §15）
 }
@@ -3768,21 +3766,18 @@ const VideoSourceConfig = ({
       const timestamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
 
       if (exportFormat === 'array') {
-        // 数组格式：[{name, key, api, detail, disabled, is_adult, type, weight}]
-        // is_adult / type 由分类映射派生（向后兼容旧导入格式）
+        // 数组格式：[{name, key, api, detail, disabled, weight}]（旧 is_adult/type 字段已删除）
         exportData = sourcesToExport.map((source) => ({
           name: source.name,
           key: source.key,
           api: source.api,
           detail: source.detail || '',
           disabled: source.disabled || false,
-          is_adult: sourceHasKind(source, 'adult'),
-          type: sourceHasKind(source, 'short') ? 'shortdrama' : 'vod',
           weight: source.weight ?? 50,
         }));
         filename = `video_sources_${timestamp}.json`;
       } else {
-        // 配置文件格式：{"api_site": {"key": {name, api, detail?, is_adult?, type?, weight?}}}
+        // 配置文件格式：{"api_site": {"key": {name, api, detail?, weight?}}}
         exportData = { api_site: {} };
         sourcesToExport.forEach((source) => {
           const sourceData: any = {
@@ -3792,12 +3787,6 @@ const VideoSourceConfig = ({
           // 只在有值时添加可选字段
           if (source.detail) {
             sourceData.detail = source.detail;
-          }
-          if (sourceHasKind(source, 'adult')) {
-            sourceData.is_adult = true;
-          }
-          if (sourceHasKind(source, 'short')) {
-            sourceData.type = 'shortdrama';
           }
           if (source.weight !== undefined && source.weight !== 50) {
             sourceData.weight = source.weight;
