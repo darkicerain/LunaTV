@@ -2,7 +2,7 @@
 'use client';
 
 /**
- * 本地目录检索面板（/browse 的"本地目录"Tab，CATALOG_DECISIONS §16 D3/C1）
+ * 本地目录检索面板（/browse 的"影视资源"Tab，CATALOG_DECISIONS §16 D3/C1）
  * 基于本地目录索引 /api/catalog/search?mode=catalog，
  * 支持按标题/演员/导演/标签/年份筛选（数据来自 catalog_people/catalog_tags），
  * 顶部关键词来自页面级搜索框（query prop）。
