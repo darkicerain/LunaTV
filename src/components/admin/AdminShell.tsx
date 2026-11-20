@@ -38,9 +38,9 @@ export default function AdminShell({
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const inSettings = pathname.startsWith('/admin/settings');
-  // 一级「配置管理」分组默认在分区页展开；二级分类分组默认只展开当前页所属分组。
+  // 配置分区分组直接作为顶级菜单（决策 §16 D5）；默认只展开当前页所属分组。
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
-    const initial: Record<string, boolean> = { settings: inSettings };
+    const initial: Record<string, boolean> = {};
     if (inSettings) {
       const currentKey = pathname.split('/').pop() || '';
       for (const g of ADMIN_SECTION_GROUPS) {
@@ -139,91 +139,72 @@ export default function AdminShell({
               );
             })}
 
-            {/* 配置管理：按分类展开二级菜单（/admin/settings/<section>） */}
-            <li>
-              <button
-                type='button'
-                onClick={() => toggleGroup('settings')}
-                title='配置管理'
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm ${
-                  inSettings
-                    ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
-                    : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
-                }`}
-              >
-                <Settings className='h-4 w-4 shrink-0' />
-                {!collapsed && (
-                  <>
-                    <span className='flex-1 truncate text-left'>配置管理</span>
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 shrink-0 transition-transform ${openGroups.settings ? 'rotate-180' : ''}`}
-                    />
-                  </>
-                )}
-              </button>
-              {!collapsed && openGroups.settings && (
-                <ul className='mt-1 ml-3 space-y-1 border-l border-gray-200 pl-2 dark:border-gray-800'>
-                  {ADMIN_SECTION_GROUPS.map((group) => {
-                    const items = group.items.filter(
-                      (s) => !s.ownerOnly || role === 'owner'
-                    );
-                    if (items.length === 0) return null;
-                    const GroupIcon = group.icon;
-                    const groupActive = items.some(
-                      (s) => pathname === `/admin/settings/${s.key}`
-                    );
-                    return (
-                      <li key={group.key}>
-                        <button
-                          type='button'
-                          onClick={() => toggleGroup(group.key)}
-                          title={group.label}
-                          aria-expanded={openGroups[group.key] === true}
-                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium ${
-                            groupActive
-                              ? 'text-gray-900 dark:text-gray-100'
-                              : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100'
-                          }`}
-                        >
-                          <GroupIcon className='h-3.5 w-3.5 shrink-0' />
+            {/* 配置分区：分组直接作为顶级项，展开后为其下配置页（/admin/settings/<section>） */}
+            {(() => {
+              const visibleGroups = ADMIN_SECTION_GROUPS.map((group) => ({
+                group,
+                items: group.items.filter((s) => !s.ownerOnly || role === 'owner')
+              })).filter((x) => x.items.length > 0);
+              return visibleGroups.map(({ group, items }) => {
+                const GroupIcon = group.icon;
+                const groupActive = items.some(
+                  (s) => pathname === `/admin/settings/${s.key}`
+                );
+                const groupOpen = openGroups[group.key] === true || groupActive;
+                return (
+                  <li key={group.key}>
+                    <button
+                      type='button'
+                      onClick={() => toggleGroup(group.key)}
+                      title={group.label}
+                      aria-expanded={groupOpen}
+                      className={`flex w-full items-center gap-2 rounded-md px-2 py-2 text-sm ${
+                        groupActive
+                          ? 'text-gray-900 dark:text-gray-100'
+                          : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+                      }`}
+                    >
+                      <GroupIcon className='h-4 w-4 shrink-0' />
+                      {!collapsed && (
+                        <>
                           <span className='flex-1 truncate text-left'>
                             {group.label}
                           </span>
                           <ChevronDown
-                            className={`h-3 w-3 shrink-0 transition-transform ${
-                              openGroups[group.key] === true ? 'rotate-180' : ''
+                            className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                              groupOpen ? 'rotate-180' : ''
                             }`}
                           />
-                        </button>
-                        {openGroups[group.key] === true && (
-                        <ul className='mt-0.5 ml-2 space-y-0.5'>
-                          {group.items.map((s) => {
-                            const href = `/admin/settings/${s.key}`;
-                            const active = pathname === href;
-                            return (
-                              <li key={s.key}>
-                                <Link
-                                  href={href}
-                                  title={s.label}
-                                  className={`flex items-center gap-1.5 rounded px-2 py-1 text-xs ${
-                                    active
-                                      ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
-                                      : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
-                                  }`}
-                                >
-                                  <span className='truncate'>{s.label}</span>
-                                </Link>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </li>
+                        </>
+                      )}
+                    </button>
+                    {!collapsed && groupOpen && (
+                      <ul className='mt-0.5 ml-3 space-y-0.5 border-l border-gray-200 pl-2 dark:border-gray-800'>
+                        {items.map((s) => {
+                          const href = `/admin/settings/${s.key}`;
+                          const active = pathname === href;
+                          return (
+                            <li key={s.key}>
+                              <Link
+                                href={href}
+                                title={s.label}
+                                className={`flex items-center gap-1.5 rounded px-2 py-1 text-xs ${
+                                  active
+                                    ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
+                                    : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+                                }`}
+                              >
+                                <span className='truncate'>{s.label}</span>
+                              </Link>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </li>
+                );
+              });
+            })()}
           </ul>
         </nav>
 

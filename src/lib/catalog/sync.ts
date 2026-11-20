@@ -283,6 +283,14 @@ export async function syncSource(
       const kindFor = kindResolverFor(site, t);
       for (const it of items) {
         try {
+          // 无 ttype 分类树（t=null）但配置了分类映射时：条目按自身 type_name 匹配映射，
+          // 未映射/未勾选的分类不入库（决策 §16 D1）。
+          if (t === null && Array.isArray(mapping) && mapping.length > 0) {
+            const m = mapping.find(
+              (c) => (c.name && c.name === it.typeName) || (c.id && c.id === it.typeName)
+            );
+            if (!m || m.enabled === false) continue;
+          }
           const c = candidateFromItem(site.key, it);
           const k = kindFor(it.typeName);
           if (k) c.kind = k;

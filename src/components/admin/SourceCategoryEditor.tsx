@@ -33,6 +33,7 @@ interface ProbeResult {
   total?: number;
   categories?: SourceCategoryRow[];
   supportsTtype?: boolean;
+  aggregatedFromItems?: boolean;
   error?: string;
 }
 
@@ -121,7 +122,9 @@ export default function SourceCategoryEditor({
             ? `源可用${typeof probe.total === 'number' ? `，条目约 ${probe.total}` : ''}${
                 probe.supportsTtype
                   ? `，识别到 ${probe.categories?.length ?? 0} 个分类`
-                  : '，未提供分类树（将按条目自身分类名兜底归类）'
+                  : probe.aggregatedFromItems
+                    ? `，已从条目分类聚合 ${probe.categories?.length ?? 0} 个分类（未映射/未勾选的分类不入库）`
+                    : '，未提供分类树（将按条目自身分类名兜底归类）'
               }`
             : `检测失败：${probe.error ?? '未知错误'}`}
         </div>

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { getCacheTime, getConfig } from '@/lib/config';
+import { sourceHasKind } from '@/lib/catalog/source-kinds';
 import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
 
 // 强制动态路由，禁用所有缓存
@@ -56,7 +57,7 @@ async function getShortDramaCategoriesInternal() {
 
   // 筛选出所有启用的短剧源
   const shortDramaSources = config.SourceConfig.filter(
-    source => source.type === 'shortdrama' && !source.disabled
+    source => sourceHasKind(source, 'short') && !source.disabled
   );
 
   // 如果有配置短剧源，从配置的源获取分类

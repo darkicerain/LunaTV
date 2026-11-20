@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getSpiderJarFromBlob, uploadSpiderJarToBlob } from '@/lib/blobStorage';
 import { getConfig } from '@/lib/config';
+import { sourceHasKind } from '@/lib/catalog/source-kinds';
 import { db } from '@/lib/db';
 import { getSpiderJar, getCandidates } from '@/lib/spiderJar';
 import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
@@ -362,7 +363,7 @@ export async function GET(request: NextRequest) {
 
     // 应用过滤逻辑：filter 参数和用户权限都要满足
     if (shouldFilterAdult && !showAdultContent) {
-      enabledSources = enabledSources.filter(source => !source.is_adult);
+      enabledSources = enabledSources.filter(source => !sourceHasKind(source, 'adult'));
       console.log(`[TVBox] 🛡️ 成人内容过滤已启用（filter=${filterParam || 'default'}, showAdultContent=${showAdultContent}），剩余源数量: ${enabledSources.length}`);
     } else if (!shouldFilterAdult) {
       console.log(`[TVBox] ⚠️ 成人内容过滤已通过 filter=off 显式关闭`);

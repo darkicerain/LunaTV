@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, no-console */
 
 import { getConfig } from './config';
+import { sourceHasKind } from './catalog/source-kinds';
 import { DEFAULT_USER_AGENT } from './user-agent';
 import { ShortDramaItem } from './types';
 
@@ -89,7 +90,7 @@ export async function getRecommendedShortDramas(
 
     // 筛选出所有启用的短剧源
     const shortDramaSources = config.SourceConfig.filter(
-      source => source.type === 'shortdrama' && !source.disabled
+      source => sourceHasKind(source, 'short') && !source.disabled
     );
 
     console.log(`📺 找到 ${shortDramaSources.length} 个配置的短剧源`);

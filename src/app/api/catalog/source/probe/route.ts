@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
     const total = Number(data?.total ?? 0);
     const list = Array.isArray(data?.list) ? data.list : Array.isArray(data?.data) ? data.data : [];
     const rawTypes = Array.isArray(data?.ttype) ? data.ttype : [];
-    const categories: SourceCategoryMapping[] = rawTypes.map((t: any) => {
+    let categories: SourceCategoryMapping[] = rawTypes.map((t: any) => {
       const name = String(t?.type_name ?? t?.name ?? '');
       return {
         id: String(t?.type_id ?? t?.id ?? ''),
@@ -52,13 +52,42 @@ export async function GET(request: NextRequest) {
         enabled: true
       };
     });
+    // 无 ttype 分类树的源：从前几页条目的 type_id/type_name 聚合分类树（决策 §16 D1）
+    let aggregatedFromItems = false;
+    if (categories.length === 0) {
+      const seen = new Map<string, string>();
+      const collect = (payload: any) => {
+        const arr = Array.isArray(payload?.list) ? payload.list : Array.isArray(payload?.data) ? payload.data : [];
+        for (const r of arr) {
+          const id = String(r?.type_id ?? '');
+          const name = String(r?.type_name ?? '').trim();
+          if (name) seen.set(id || name, name);
+        }
+      };
+      collect(data);
+      for (let pg = 2; pg <= 3; pg++) {
+        try {
+          collect(await fetchTtl(`${api}${api.includes('?') ? '&' : '?'}ac=videolist&pg=${pg}`, 15000));
+        } catch {
+          break;
+        }
+      }
+      categories = [...seen.entries()].map(([id, name]) => ({
+        id,
+        name,
+        kind: kindFromTypeName(name),
+        enabled: true
+      }));
+      aggregatedFromItems = categories.length > 0;
+    }
     return NextResponse.json({
       ok: true,
       reachable: true,
       total,
       sample: list.length > 0,
       categories,
-      supportsTtype: categories.length > 0
+      supportsTtype: rawTypes.length > 0,
+      aggregatedFromItems
     });
   } catch (err) {
     return NextResponse.json({

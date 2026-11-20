@@ -10,7 +10,7 @@ import { validateProxyTargetUrl } from '@/lib/proxy-security';
 export const runtime = 'nodejs';
 
 // 支持的操作类型
-type Action = 'add' | 'update' | 'disable' | 'enable' | 'delete' | 'sort' | 'batch_disable' | 'batch_enable' | 'batch_delete' | 'update_adult' | 'batch_mark_adult' | 'batch_unmark_adult' | 'batch_mark_shortdrama' | 'batch_mark_vod' | 'update_weight';
+type Action = 'add' | 'update' | 'disable' | 'enable' | 'delete' | 'sort' | 'batch_disable' | 'batch_enable' | 'batch_delete' | 'update_weight';
 
 interface BaseBody {
   action?: Action;
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
     const username = authInfo.username;
 
     // 基础校验
-    const ACTIONS: Action[] = ['add', 'update', 'disable', 'enable', 'delete', 'sort', 'batch_disable', 'batch_enable', 'batch_delete', 'update_adult', 'batch_mark_adult', 'batch_unmark_adult', 'batch_mark_shortdrama', 'batch_mark_vod', 'update_weight'];
+    const ACTIONS: Action[] = ['add', 'update', 'disable', 'enable', 'delete', 'sort', 'batch_disable', 'batch_enable', 'batch_delete', 'update_weight'];
     if (!username || !action || !ACTIONS.includes(action)) {
       return NextResponse.json({ error: '参数格式错误' }, { status: 400 });
     }
@@ -58,13 +58,11 @@ export async function POST(request: NextRequest) {
 
     switch (action) {
       case 'add': {
-        const { key, name, api, detail, is_adult, type, weight, categories } = body as {
+        const { key, name, api, detail, weight, categories } = body as {
           key?: string;
           name?: string;
           api?: string;
           detail?: string;
-          is_adult?: boolean;
-          type?: 'vod' | 'shortdrama';
           weight?: number;
           categories?: Array<{ id: string; name: string; kind: string; enabled?: boolean }>;
         };
@@ -91,21 +89,17 @@ export async function POST(request: NextRequest) {
           detail,
           from: 'custom',
           disabled: false,
-          is_adult: is_adult || false,
-          type: type || 'vod',
           weight: weight !== undefined ? Math.max(0, Math.min(100, weight)) : 50,
           ...(Array.isArray(categories) && categories.length > 0 ? { categories } : {}),
         });
         break;
       }
       case 'update': {
-        const { key, name, api, detail, is_adult, type, weight, categories } = body as {
+        const { key, name, api, detail, weight, categories } = body as {
           key?: string;
           name?: string;
           api?: string;
           detail?: string;
-          is_adult?: boolean;
-          type?: 'vod' | 'shortdrama';
           weight?: number;
           categories?: Array<{ id: string; name: string; kind: string; enabled?: boolean }>;
         };
@@ -129,8 +123,6 @@ export async function POST(request: NextRequest) {
         if (name) entry.name = name;
         if (api) entry.api = api;
         if (detail !== undefined) entry.detail = detail;
-        if (is_adult !== undefined) entry.is_adult = is_adult;
-        if (type !== undefined) entry.type = type;
         if (weight !== undefined) entry.weight = Math.max(0, Math.min(100, weight));
         if (Array.isArray(categories)) entry.categories = categories;
         break;
@@ -273,70 +265,6 @@ export async function POST(request: NextRequest) {
           if (map.has(item.key)) newList.push(item);
         });
         adminConfig.SourceConfig = newList;
-        break;
-      }
-      case 'update_adult': {
-        const { key, is_adult } = body as { key?: string; is_adult?: boolean };
-        if (!key) {
-          return NextResponse.json({ error: '缺少 key 参数' }, { status: 400 });
-        }
-        const entry = adminConfig.SourceConfig.find((s) => s.key === key);
-        if (!entry) {
-          return NextResponse.json({ error: '源不存在' }, { status: 404 });
-        }
-        entry.is_adult = is_adult;
-        break;
-      }
-      case 'batch_mark_adult': {
-        const { keys } = body as { keys?: string[] };
-        if (!Array.isArray(keys) || keys.length === 0) {
-          return NextResponse.json({ error: '缺少 keys 参数或为空' }, { status: 400 });
-        }
-        keys.forEach(key => {
-          const entry = adminConfig.SourceConfig.find((s) => s.key === key);
-          if (entry) {
-            entry.is_adult = true;
-          }
-        });
-        break;
-      }
-      case 'batch_unmark_adult': {
-        const { keys } = body as { keys?: string[] };
-        if (!Array.isArray(keys) || keys.length === 0) {
-          return NextResponse.json({ error: '缺少 keys 参数或为空' }, { status: 400 });
-        }
-        keys.forEach(key => {
-          const entry = adminConfig.SourceConfig.find((s) => s.key === key);
-          if (entry) {
-            entry.is_adult = false;
-          }
-        });
-        break;
-      }
-      case 'batch_mark_shortdrama': {
-        const { keys } = body as { keys?: string[] };
-        if (!Array.isArray(keys) || keys.length === 0) {
-          return NextResponse.json({ error: '缺少 keys 参数或为空' }, { status: 400 });
-        }
-        keys.forEach(key => {
-          const entry = adminConfig.SourceConfig.find((s) => s.key === key);
-          if (entry) {
-            entry.type = 'shortdrama';
-          }
-        });
-        break;
-      }
-      case 'batch_mark_vod': {
-        const { keys } = body as { keys?: string[] };
-        if (!Array.isArray(keys) || keys.length === 0) {
-          return NextResponse.json({ error: '缺少 keys 参数或为空' }, { status: 400 });
-        }
-        keys.forEach(key => {
-          const entry = adminConfig.SourceConfig.find((s) => s.key === key);
-          if (entry) {
-            entry.type = 'vod';
-          }
-        });
         break;
       }
       case 'update_weight': {

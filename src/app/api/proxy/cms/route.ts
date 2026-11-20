@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getConfig } from '@/lib/config';
+import { sourceHasKind } from '@/lib/catalog/source-kinds';
 import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
 import { readTextLimited, validateProxyTargetUrl } from '@/lib/proxy-security';
 
@@ -145,7 +146,7 @@ export async function GET(request: NextRequest) {
         // 检查请求的 URL 是否属于成人源
         const requestOrigin = `${parsedUrl.protocol}//${parsedUrl.host}`;
         const isAdultSource = sourceConfigs.some(source => {
-          if (!source.is_adult) return false;
+          if (!sourceHasKind(source, 'adult')) return false;
 
           try {
             const sourceUrl = new URL(source.api);

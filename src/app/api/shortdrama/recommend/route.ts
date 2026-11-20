@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getCacheTime, getConfig } from '@/lib/config';
+import { sourceHasKind } from '@/lib/catalog/source-kinds';
 import { recordRequest, getDbQueryCount, resetDbQueryCount } from '@/lib/performance-monitor';
 import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
 
@@ -95,7 +96,7 @@ async function getRecommendedShortDramasInternal(
 
     // 筛选出所有启用的短剧源
     const shortDramaSources = config.SourceConfig.filter(
-      source => source.type === 'shortdrama' && !source.disabled
+      source => sourceHasKind(source, 'short') && !source.disabled
     );
 
     console.log(`📺 找到 ${shortDramaSources.length} 个配置的短剧源`);

@@ -5,6 +5,7 @@ import { unstable_noStore } from 'next/cache';
 import { db } from '@/lib/db';
 
 import { AdminConfig } from './admin.types';
+import { sourceHasKind } from './catalog/source-kinds';
 import { DEFAULT_USER_AGENT } from './user-agent';
 
 export interface ApiSite {
@@ -830,7 +831,8 @@ export async function getAvailableApiSites(user?: string): Promise<ApiSite[]> {
   // 过滤掉禁用的源，如果未启用成人内容则同时过滤掉成人资源
   const allApiSites = config.SourceConfig.filter((s) => {
     if (s.disabled) return false;
-    if (!showAdultContent && s.is_adult) return false;
+    // 成人属性由源分类映射（或旧 is_adult 字段兼容）统一判定
+    if (!showAdultContent && sourceHasKind(s, 'adult')) return false;
     return true;
   });
 

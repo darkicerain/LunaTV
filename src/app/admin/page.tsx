@@ -54,8 +54,10 @@ import { createPortal } from 'react-dom';
 
 import { AdminConfig, AdminConfigResult, DEFAULT_CRON_CONFIG } from '@/lib/admin.types';
 import { ADMIN_SECTION_GROUPS, findAdminSection } from '@/lib/admin-sections';
+import { sourceHasKind } from '@/lib/catalog/source-kinds';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 
+import AdminPlayStatsCard from '@/components/admin/AdminPlayStatsCard';
 import PerformanceMonitor from '@/components/admin/PerformanceMonitor';
 import SourceCategoryEditor from '@/components/admin/SourceCategoryEditor';
 import AIRecommendConfig from '@/components/AIRecommendConfig';
@@ -430,8 +432,8 @@ interface DataSource {
   detail?: string;
   disabled?: boolean;
   from: 'config' | 'custom';
-  is_adult?: boolean;
-  type?: 'vod' | 'shortdrama'; // 视频源类型：vod=普通视频，shortdrama=短剧
+  is_adult?: boolean; // 旧字段（只读兼容，不再由 UI/API 写入）
+  type?: 'vod' | 'shortdrama'; // 旧字段（只读兼容）
   weight?: number; // 优先级权重：0-100，数字越大优先级越高，默认50
   categories?: SourceCategoryRow[]; // 源分类→本地 kind 映射（CATALOG_DECISIONS §15）
 }
@@ -3165,12 +3167,6 @@ const VideoSourceConfig = ({
     });
   };
 
-  const handleToggleAdult = (key: string, is_adult: boolean) => {
-    withLoading(`toggleAdult_${key}`, () => callSourceApi({ action: 'update_adult', key, is_adult })).catch(() => {
-      console.error('操作失败', 'update_adult', key);
-    });
-  };
-
   // 更新源权重
   const handleUpdateWeight = (key: string, weight: number) => {
     // 限制权重范围 0-100
@@ -3274,70 +3270,7 @@ const VideoSourceConfig = ({
     }
   };
 
-  const handleBatchMarkAdult = async (markAsAdult: boolean) => {
-    if (selectedSources.size === 0) {
-      showAlert({
-        type: 'warning',
-        title: '提示',
-        message: '请先选择要操作的视频源'
-      });
-      return;
-    }
 
-    const keys = Array.from(selectedSources);
-    const action = markAsAdult ? 'batch_mark_adult' : 'batch_unmark_adult';
-
-    try {
-      await withLoading(`batchSource_${action}`, () => callSourceApi({ action, keys }));
-      showAlert({
-        type: 'success',
-        title: '操作成功',
-        message: `${markAsAdult ? '标记' : '取消标记'}成功！共处理 ${keys.length} 个视频源`,
-        timer: 2000
-      });
-      setSelectedSources(new Set());
-    } catch {
-      showAlert({
-        type: 'error',
-        title: '操作失败',
-        message: `${markAsAdult ? '标记' : '取消标记'}失败，请重试`,
-        showConfirm: true
-      });
-    }
-  };
-
-  const handleBatchMarkType = async (type: 'vod' | 'shortdrama') => {
-    if (selectedSources.size === 0) {
-      showAlert({
-        type: 'warning',
-        title: '提示',
-        message: '请先选择要操作的视频源'
-      });
-      return;
-    }
-
-    const keys = Array.from(selectedSources);
-    const action = type === 'shortdrama' ? 'batch_mark_shortdrama' : 'batch_mark_vod';
-    const typeName = type === 'shortdrama' ? '短剧' : '视频';
-
-    try {
-      await withLoading(`batchSource_${action}`, () => callSourceApi({ action, keys, type }));
-      showAlert({
-        type: 'success',
-        title: '操作成功',
-        message: `标记为${typeName}类型成功！共处理 ${keys.length} 个视频源`,
-        timer: 2000
-      });
-      setSelectedSources(new Set());
-    } catch {
-      showAlert({
-        type: 'error',
-        title: '操作失败',
-        message: `标记为${typeName}类型失败，请重试`,
-        showConfirm: true
-      });
-    }
-  };
 
   // 一键选中失效视频源（状态为 no_results 或 invalid）
   const handleSelectInvalidSources = useCallback(() => {
@@ -3408,8 +3341,6 @@ const VideoSourceConfig = ({
         name: newSource.name,
         api: newSource.api,
         detail: newSource.detail,
-        is_adult: newSource.is_adult,
-        type: newSource.type,
         categories: newSource.categories,
       });
       setNewSource({
@@ -3419,8 +3350,6 @@ const VideoSourceConfig = ({
         detail: '',
         disabled: false,
         from: 'custom',
-        is_adult: false,
-        type: 'vod',
       });
       setShowAddForm(false);
     }).catch(() => {
@@ -3443,8 +3372,6 @@ const VideoSourceConfig = ({
         name: editingSource.name,
         api: editingSource.api,
         detail: editingSource.detail,
-        is_adult: editingSource.is_adult,
-        type: editingSource.type,
         categories: editingSource.categories,
       });
       setEditingSource(null);
@@ -3670,30 +3597,21 @@ const VideoSourceConfig = ({
           </span>
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
-          <button
-            onClick={() => handleToggleAdult(source.key, !source.is_adult)}
-            disabled={isLoading(`toggleAdult_${source.key}`)}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 ${source.is_adult
-              ? 'bg-linear-to-r from-red-600 to-pink-600 focus:ring-red-500'
-              : 'bg-gray-200 dark:bg-gray-700 focus:ring-gray-500'
-            } ${isLoading(`toggleAdult_${source.key}`) ? 'opacity-50 cursor-not-allowed' : ''}`}
-            title={source.is_adult ? '点击取消成人资源标记' : '点击标记为成人资源'}
-          >
-            <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${source.is_adult ? 'translate-x-6' : 'translate-x-1'}`} />
-          </button>
-          {source.is_adult && (
-            <span className='ml-2 text-xs text-red-600 dark:text-red-400'>🔞</span>
+          {sourceHasKind(source, 'adult') ? (
+            <span className='inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'>
+              🔞 成人
+            </span>
+          ) : (
+            <span className='text-xs text-gray-400 dark:text-gray-500'>-</span>
           )}
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
-          {source.type === 'shortdrama' ? (
+          {sourceHasKind(source, 'short') ? (
             <span className='inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-200'>
-              📺 短剧源
+              📺 短剧
             </span>
           ) : (
-            <span className='inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200'>
-              普通源
-            </span>
+            <span className='text-xs text-gray-400 dark:text-gray-500'>-</span>
           )}
         </td>
         <td className='px-6 py-4 whitespace-nowrap text-center'>
@@ -3851,14 +3769,15 @@ const VideoSourceConfig = ({
 
       if (exportFormat === 'array') {
         // 数组格式：[{name, key, api, detail, disabled, is_adult, type, weight}]
+        // is_adult / type 由分类映射派生（向后兼容旧导入格式）
         exportData = sourcesToExport.map((source) => ({
           name: source.name,
           key: source.key,
           api: source.api,
           detail: source.detail || '',
           disabled: source.disabled || false,
-          is_adult: source.is_adult || false,
-          type: source.type || 'vod',
+          is_adult: sourceHasKind(source, 'adult'),
+          type: sourceHasKind(source, 'short') ? 'shortdrama' : 'vod',
           weight: source.weight ?? 50,
         }));
         filename = `video_sources_${timestamp}.json`;
@@ -3874,11 +3793,11 @@ const VideoSourceConfig = ({
           if (source.detail) {
             sourceData.detail = source.detail;
           }
-          if (source.is_adult) {
-            sourceData.is_adult = source.is_adult;
+          if (sourceHasKind(source, 'adult')) {
+            sourceData.is_adult = true;
           }
-          if (source.type && source.type !== 'vod') {
-            sourceData.type = source.type;
+          if (sourceHasKind(source, 'short')) {
+            sourceData.type = 'shortdrama';
           }
           if (source.weight !== undefined && source.weight !== 50) {
             sourceData.weight = source.weight;
@@ -3988,8 +3907,6 @@ const VideoSourceConfig = ({
             name: item.name,
             api: item.api,
             detail: item.detail || '',
-            is_adult: item.is_adult || false,
-            type: item.type || 'vod',
             weight: item.weight ?? 50,
           });
 
@@ -4228,38 +4145,6 @@ const VideoSourceConfig = ({
                 >
                   {isLoading('batchSource_batch_delete') ? '删除中...' : '批量删除'}
                 </button>
-                <button
-                  onClick={() => handleBatchMarkAdult(true)}
-                  disabled={isLoading('batchSource_batch_mark_adult')}
-                  className={`px-3 py-1 text-sm ${isLoading('batchSource_batch_mark_adult') ? buttonStyles.disabled : 'bg-linear-to-r from-red-600 to-pink-600 hover:from-red-700 hover:to-pink-700 text-white rounded-lg transition-colors'}`}
-                  title='将选中的视频源标记为成人资源'
-                >
-                  {isLoading('batchSource_batch_mark_adult') ? '标记中...' : '标记成人'}
-                </button>
-                <button
-                  onClick={() => handleBatchMarkAdult(false)}
-                  disabled={isLoading('batchSource_batch_unmark_adult')}
-                  className={`px-3 py-1 text-sm ${isLoading('batchSource_batch_unmark_adult') ? buttonStyles.disabled : buttonStyles.secondary}`}
-                  title='取消选中视频源的成人资源标记'
-                >
-                  {isLoading('batchSource_batch_unmark_adult') ? '取消中...' : '取消标记'}
-                </button>
-                <button
-                  onClick={() => handleBatchMarkType('shortdrama')}
-                  disabled={isLoading('batchSource_batch_mark_shortdrama')}
-                  className={`px-3 py-1 text-sm ${isLoading('batchSource_batch_mark_shortdrama') ? buttonStyles.disabled : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-lg transition-colors'}`}
-                  title='将选中的视频源标记为短剧类型'
-                >
-                  {isLoading('batchSource_batch_mark_shortdrama') ? '标记中...' : '标记短剧'}
-                </button>
-                <button
-                  onClick={() => handleBatchMarkType('vod')}
-                  disabled={isLoading('batchSource_batch_mark_vod')}
-                  className={`px-3 py-1 text-sm ${isLoading('batchSource_batch_mark_vod') ? buttonStyles.disabled : buttonStyles.secondary}`}
-                  title='将选中的视频源标记为普通视频类型'
-                >
-                  {isLoading('batchSource_batch_mark_vod') ? '标记中...' : '标记视频'}
-                </button>
               </div>
               <div className='hidden sm:block w-px h-6 bg-gray-300 dark:bg-gray-600 order-2'></div>
             </>
@@ -4377,9 +4262,8 @@ const VideoSourceConfig = ({
               value={newSource.name}
               onChange={(e) => {
                 const name = e.target.value;
-                const isAdult = /^(AV-|成人|伦理|福利|里番|R18)/i.test(name);
                 const autoKey = generateKeyFromName(name);
-                setNewSource((prev) => ({ ...prev, name, key: autoKey, is_adult: isAdult }));
+                setNewSource((prev) => ({ ...prev, name, key: autoKey }));
               }}
               className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
             />
@@ -4411,71 +4295,7 @@ const VideoSourceConfig = ({
               className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
             />
           </div>
-          {/* 成人资源标记 */}
-          <div className='flex items-center space-x-3 p-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700'>
-            <label className='flex items-center space-x-2 cursor-pointer'>
-              <input
-                type='checkbox'
-                checked={newSource.is_adult || false}
-                onChange={(e) =>
-                  setNewSource((prev) => ({ ...prev, is_adult: e.target.checked }))
-                }
-                className='w-4 h-4 text-red-600 bg-gray-100 border-gray-300 rounded focus:ring-red-500 dark:focus:ring-red-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600'
-              />
-              <span className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                标记为成人资源 <span className='text-red-600'>🔞</span>
-              </span>
-            </label>
-            {newSource.is_adult && (
-              <span className='inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'>
-                成人资源
-              </span>
-            )}
-          </div>
-          {/* 源类型选择 */}
-          <div className='p-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700'>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-              源类型
-            </label>
-            <div className='flex items-center space-x-4'>
-              <label className='flex items-center space-x-2 cursor-pointer'>
-                <input
-                  type='radio'
-                  name='sourceType'
-                  value='vod'
-                  checked={!newSource.type || newSource.type === 'vod'}
-                  onChange={(e) =>
-                    setNewSource((prev) => ({ ...prev, type: e.target.value as 'vod' }))
-                  }
-                  className='w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 focus:ring-blue-500 dark:focus:ring-blue-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600'
-                />
-                <span className='text-sm text-gray-700 dark:text-gray-300'>
-                  普通视频源
-                </span>
-              </label>
-              <label className='flex items-center space-x-2 cursor-pointer'>
-                <input
-                  type='radio'
-                  name='sourceType'
-                  value='shortdrama'
-                  checked={newSource.type === 'shortdrama'}
-                  onChange={(e) =>
-                    setNewSource((prev) => ({ ...prev, type: e.target.value as 'shortdrama' }))
-                  }
-                  className='w-4 h-4 text-purple-600 bg-gray-100 border-gray-300 focus:ring-purple-500 dark:focus:ring-purple-600 dark:ring-offset-gray-800 focus:ring-2 dark:bg-gray-700 dark:border-gray-600'
-                />
-                <span className='text-sm text-gray-700 dark:text-gray-300'>
-                  短剧源 📺
-                </span>
-              </label>
-            </div>
-            {newSource.type === 'shortdrama' && (
-              <div className='mt-2 p-2 bg-purple-50 dark:bg-purple-900/20 rounded text-xs text-purple-700 dark:text-purple-300'>
-                💡 系统会自动查找该源的"短剧"或"微短剧"分类
-              </div>
-            )}
-          </div>
-          {/* 目录分类映射：有效性检测 + 分类树 → 本地 kind */}
+          {/* 目录分类映射：有效性检测 + 分类树 → 本地 kind（成人/短剧等品类由分类映射决定） */}
           <SourceCategoryEditor
             api={newSource.api}
             value={newSource.categories}
@@ -4555,51 +4375,7 @@ const VideoSourceConfig = ({
                 />
               </div>
 
-              {/* 成人资源标记 */}
-              <div className='flex items-center space-x-3 p-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700'>
-                <label className='flex items-center space-x-2 cursor-pointer'>
-                  <input
-                    type='checkbox'
-                    checked={editingSource.is_adult || false}
-                    onChange={(e) => setEditingSource(prev => prev ? { ...prev, is_adult: e.target.checked } : null)}
-                    className='w-4 h-4 text-red-600 bg-gray-100 border-gray-300 rounded focus:ring-red-500'
-                  />
-                  <span className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                    标记为成人资源 <span className='text-red-600'>🔞</span>
-                  </span>
-                </label>
-              </div>
-
-              {/* 源类型选择 */}
-              <div className='p-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700'>
-                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-                  源类型
-                </label>
-                <div className='flex items-center space-x-4'>
-                  <label className='flex items-center space-x-2 cursor-pointer'>
-                    <input
-                      type='radio'
-                      name='editSourceType'
-                      checked={editingSource.type !== 'shortdrama'}
-                      onChange={() => setEditingSource(prev => prev ? { ...prev, type: 'vod' } : null)}
-                      className='w-4 h-4 text-blue-600'
-                    />
-                    <span className='text-sm text-gray-700 dark:text-gray-300'>普通视频源</span>
-                  </label>
-                  <label className='flex items-center space-x-2 cursor-pointer'>
-                    <input
-                      type='radio'
-                      name='editSourceType'
-                      checked={editingSource.type === 'shortdrama'}
-                      onChange={() => setEditingSource(prev => prev ? { ...prev, type: 'shortdrama' } : null)}
-                      className='w-4 h-4 text-purple-600'
-                    />
-                    <span className='text-sm text-gray-700 dark:text-gray-300'>📺 短剧源</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* 目录分类映射：有效性检测 + 分类树 → 本地 kind */}
+              {/* 目录分类映射：有效性检测 + 分类树 → 本地 kind（成人/短剧等品类由分类映射决定） */}
               <SourceCategoryEditor
                 api={editingSource.api}
                 value={editingSource.categories}
@@ -8196,6 +7972,9 @@ export function AdminPageClient({ section }: { section?: string }) {
               })}
             </div>
           )}
+
+          {/* 全站播放统计（仅总览页显示） */}
+          {!section && <AdminPlayStatsCard />}
 
           {/* 所有配置标签容器 */}
           <div className='space-y-6'>

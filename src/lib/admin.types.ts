@@ -83,10 +83,12 @@ export interface AdminConfig {
     detail?: string;
     from: 'config' | 'custom';
     disabled?: boolean;
+    /** @deprecated 旧字段，品类属性已由 categories 分类映射表达；仅为读取存量配置保留 */
     is_adult?: boolean;
-    type?: 'vod' | 'shortdrama'; // 视频源类型：vod=普通视频，shortdrama=短剧（系统会自动查找"短剧"分类）
+    /** @deprecated 旧字段，同上 */
+    type?: 'vod' | 'shortdrama';
     weight?: number; // 优先级权重：0-100，数字越大优先级越高，默认50。播放时先按权重排序，同权重再按测速结果
-    /** 源分类 → 本地 kind 映射（CATALOG_DECISIONS §15）。为空时按分类名关键词兜底推断，未列出的分类不入库 */
+    /** 源分类 → 本地 kind 映射（CATALOG_DECISIONS §15/§16）。为空时按分类名关键词兜底推断，未列出的分类不入库 */
     categories?: {
       id: string;      // 源侧分类 ID（type_id）
       name: string;    // 源侧分类名（展示与兜底匹配用）
@@ -288,6 +290,8 @@ export interface AdminConfig {
     showNewAnime: boolean;
     showHotVariety: boolean;
     showHotShortDramas: boolean;
+    /** 首页"成人热门"模块（数据来自本地目录 kind=adult），默认关闭 */
+    showHotAdults?: boolean;
   };
 }
 

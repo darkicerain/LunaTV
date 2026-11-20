@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getCacheTime, getConfig } from '@/lib/config';
+import { sourceHasKind } from '@/lib/catalog/source-kinds';
 import { getDetailFromApi, searchFromApi } from '@/lib/downstream';
 import { rankSearchResults } from '@/lib/search-ranking';
 import {
@@ -145,8 +146,8 @@ export async function GET(request: NextRequest) {
       results = results.filter((result) => {
         const typeName = result.type_name || '';
 
-        // 1. 检查源是否标记为成人资源
-        if (targetSource.is_adult) {
+        // 1. 检查源是否具备成人分类能力
+        if (sourceHasKind(targetSource, 'adult')) {
           return false;
         }
 
