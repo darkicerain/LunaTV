@@ -313,3 +313,9 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | R2 | `catalog_profiles` 删除 4 个评分列；评分唯一存储为 `catalog_external_ids.rating/vote_count`（(id_type,id_value) 主键）。检索列清单函数 `profileHitColumns(t)` 用标量子查询按 cluster_id+id_type 附带 douban_score/douban_votes/tmdb_score/tmdb_votes 别名，输出接口 CatalogSearchHit 不变 | 单源评分与外部 ID 一一对应，冗余到 4 万+ 行的大表浪费；profiles 上有 idx_cei_cluster 索引，子查询代价可控 |
 | R3 | 判重的评分接近度信号（§17 D5）改为从 catalog_external_ids 取档案侧豆瓣分；ingest 时若候选自带 doubanId 且 CMS 有 vod_douban_score，仅当该 external_id 尚无 rating 时补写（COALESCE），豆瓣 enrich 值优先 | 保持判重信号不丢失，同时不在 profiles 落任何评分 |
 | R4 | 删除 `CatalogCardMeta.tsx`；VideoCard 新增可选 prop `catalogMeta{typeName,updatedAt,doubanScore,tmdbScore}`，在标题区后渲染小字 meta 行（分类 · 更新日期 · 豆瓣分 · TMDB分），remarks 徽章沿用原有逻辑 | 用户："应当改造 videocard，而不是新增一个卡片"。catalogMeta 为可选 prop，其他页面（历史记录/收藏/豆瓣页）行为不变 |
+
+### R5（追加）：/api/catalog/search 以 profile 为主返回（修复重复结果）
+
+问题：`catalogHitsToSearchResults` 把每个档案按成员（视频源）展开成多条 SearchResult，导致 /api/catalog/search 返回大量同标题重复项，且前端按 list.length 递增 offset、后端按档案分页，两者错位。
+
+决定：新增 `catalogHitsToProfileResults()`——每个 cluster 只取最优成员（members 已按 has_ext_id/hit_count 排序）产出一条结果；/api/catalog/search 改用它，limit/offset 语义与后端一致。旧 `/api/search`、`/api/search/ws` 的 mixed 聚合模式仍用 `catalogHitsToSearchResults`（多源展开是聚合播放需要的）。

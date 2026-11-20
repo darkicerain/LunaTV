@@ -13,7 +13,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getCatalogStore } from '@/lib/catalog/db';
 import { ingestSearchResults } from '@/lib/catalog/ingest';
-import { catalogHitsToSearchResults } from '@/lib/catalog/search-results';
+import { catalogHitsToProfileResults } from '@/lib/catalog/search-results';
 import type { CatalogSearchHit } from '@/lib/catalog/types';
 import { getAvailableApiSites, getCacheTime } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
@@ -57,7 +57,7 @@ export async function GET(request: NextRequest) {
 
   const store = getCatalogStore();
 
-  // 1) 目录结果 → 转成 SearchResult（每个 cluster 取最优成员）
+  // 1) 目录结果 → 转成 SearchResult（以 profile 为主，每个档案只出一条，取最优成员）
   let catalogResults: SearchResult[] = [];
   const seen = new Set<string>();
   if (store && mode !== 'live') {
@@ -71,7 +71,7 @@ export async function GET(request: NextRequest) {
     } catch {
       hits = [];
     }
-    catalogResults = catalogHitsToSearchResults(hits);
+    catalogResults = catalogHitsToProfileResults(hits);
     for (const r of catalogResults) seen.add(`${r.source}|${r.id}`);
   }
   // 带筛选时只走本地目录（演员/标签/年份筛选无法回源）
