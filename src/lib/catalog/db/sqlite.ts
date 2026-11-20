@@ -1524,6 +1524,17 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       .all(norm, `${norm}%`, like, cap) as Array<{ cluster_id: string }>;
     for (const r of profileRows) ids.add(r.cluster_id);
 
+    // 关键词同时匹配人物名（演员/导演）：输入"周星驰"可直接检索其参演作品
+    const peopleRows = this.db
+      .prepare(
+        `SELECT cp.cluster_id FROM catalog_cluster_people cp
+         JOIN catalog_people pe ON pe.person_id = cp.person_id
+         WHERE pe.norm_name LIKE ? ESCAPE '\\'
+         LIMIT ?`
+      )
+      .all(like, cap) as Array<{ cluster_id: string }>;
+    for (const r of peopleRows) ids.add(r.cluster_id);
+
     if (ids.size === 0) return [];
 
     const profileStmt = this.db.prepare(
@@ -1566,6 +1577,14 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     if (q.typeName) {
       where.push('p.type_name = ?');
       whereParams.push(q.typeName);
+    }
+    if (q.region) {
+      where.push('p.region = ?');
+      whereParams.push(q.region);
+    }
+    if (q.language) {
+      where.push('p.language = ?');
+      whereParams.push(q.language);
     }
     if (q.year && q.year > 0) {
       where.push('p.year = ?');
@@ -1645,13 +1664,18 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     if (kw) {
       const norm = normalizeTitle(kw).normTitle;
       const like = `%${kw.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+      // 关键词同时匹配标题/别名索引与人物名（演员/导演）
       where.push(
         `(p.norm_title = ? OR p.norm_title LIKE ? ESCAPE '\\' OR p.canonical_title LIKE ? ESCAPE '\\'
           OR EXISTS (SELECT 1 FROM catalog_title_index ti
                      WHERE ti.cluster_id = p.cluster_id
-                       AND (ti.key_value = ? OR ti.key_value LIKE ? ESCAPE '\\')))`
+                       AND (ti.key_value = ? OR ti.key_value LIKE ? ESCAPE '\\'))
+          OR EXISTS (SELECT 1 FROM catalog_cluster_people cp
+                     JOIN catalog_people pe ON pe.person_id = cp.person_id
+                     WHERE cp.cluster_id = p.cluster_id
+                       AND pe.norm_name LIKE ? ESCAPE '\\'))`
       );
-      whereParams.push(norm, `${norm}%`, like, norm, `${norm}%`);
+      whereParams.push(norm, `${norm}%`, like, norm, `${norm}%`, like);
     }
 
     // 空条件即 browse 模式：按热度返回全库分页
@@ -1667,6 +1691,51 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const hits = this.buildHits(rows);
     hits.sort((a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount);
     return hits;
+  }
+
+  /**
+   * 当前品类（可选关键词）上下文下的可点选筛选项：分类/年份/地区/语言（§19）。
+   * 各 facet 独立按热度/计数排序，只统计 active 档案；空值不参与。
+   */
+  listProfileFacets(
+    kind: string,
+    query?: string
+  ): {
+    typeNames: Array<{ name: string; count: number }>;
+    years: Array<{ name: string; count: number }>;
+    regions: Array<{ name: string; count: number }>;
+    languages: Array<{ name: string; count: number }>;
+  } {
+    const where: string[] = ["p.state = 'active'"];
+    const params: unknown[] = [];
+    if (kind) {
+      where.push('p.kind = ?');
+      params.push(kind);
+    }
+    const kw = (query ?? '').trim();
+    if (kw) {
+      const norm = normalizeTitle(kw).normTitle;
+      const like = `%${kw.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+      where.push(
+        `(p.norm_title LIKE ? ESCAPE '\\' OR p.canonical_title LIKE ? ESCAPE '\\')`
+      );
+      params.push(`${norm}%`, like);
+    }
+    const base = `FROM catalog_profiles p WHERE ${where.join(' AND ')}`;
+
+    const group = (expr: string, extra = ''): Array<{ name: string; count: number }> =>
+      this.db
+        .prepare(
+          `SELECT ${expr} AS name, COUNT(*) AS count ${base} ${extra} LIMIT 40`
+        )
+        .all(...params) as Array<{ name: string; count: number }>;
+
+    return {
+      typeNames: group('p.type_name', "AND p.type_name IS NOT NULL AND p.type_name <> '' GROUP BY p.type_name ORDER BY count DESC"),
+      years: group('CAST(p.year AS TEXT)', 'AND p.year IS NOT NULL AND p.year > 0 GROUP BY p.year ORDER BY p.year DESC'),
+      regions: group('p.region', "AND p.region IS NOT NULL AND p.region <> '' GROUP BY p.region ORDER BY count DESC"),
+      languages: group('p.language', "AND p.language IS NOT NULL AND p.language <> '' GROUP BY p.language ORDER BY count DESC")
+    };
   }
 
   /**

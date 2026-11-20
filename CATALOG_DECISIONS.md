@@ -319,3 +319,15 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 问题：`catalogHitsToSearchResults` 把每个档案按成员（视频源）展开成多条 SearchResult，导致 /api/catalog/search 返回大量同标题重复项，且前端按 list.length 递增 offset、后端按档案分页，两者错位。
 
 决定：新增 `catalogHitsToProfileResults()`——每个 cluster 只取最优成员（members 已按 has_ext_id/hit_count 排序）产出一条结果；/api/catalog/search 改用它，limit/offset 语义与后端一致。旧 `/api/search`、`/api/search/ws` 的 mixed 聚合模式仍用 `catalogHitsToSearchResults`（多源展开是聚合播放需要的）。
+
+## 19. 影视搜索页六项优化（关键词搜人物、可点选筛选、徽章纵向堆叠、首页成人卡片复用短剧样式）
+
+用户需求：(1) 关键词同时检索人物；(2) 列出当前分类上下文下的所有分类(typename)/年份/地区/语言供点击筛选；(3) 修复豆瓣链接与年份徽章重叠；(4) 新增字段（分类/更新日期/评分）放在年份下方纵向排列、样式统一；(5) 更新日期去掉"更新"二字；(6) 首页成人热门卡片与短剧卡片样式一致。
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| K1 | 关键词同时匹配人物：`searchProfiles` 增加 `pe.norm_name LIKE %kw%` 的 catalog_cluster_people 查询补 ids；`searchProfilesFiltered` 的关键词 where 块追加 `OR EXISTS (... catalog_cluster_people ...)`。人物命中与标题命中同权重（仍按 hit_count 排序） | 输入"周星驰"直接返回其参演作品，无需再走"演员"独立输入框；norm_name 有 idx_cp_people_name 索引 |
+| K2 | 新增 `store.listProfileFacets(kind, query)`：按 kind（+关键词）上下文对 type_name/year/region/language 各 GROUP BY 计数（LIMIT 40，空值剔除），**不含已选筛选条件**——facet 行不随所选值收缩，"全部"始终列出所有 | 用户："全部就列出所有"。避免选中某分类后其余 facet 全部塌缩，交互上可自由组合切换 |
+| K3 | 新接口 `/api/catalog/facets?kind=&q=`（免登录 GET）；ProfileFilterQuery 与 /api/catalog/search 增加 region/language 精确过滤；CatalogSearchPanel 增加 typeName/region/language 状态、facet chips 行（分类/年份/地区/语言，各带计数，选中高亮，可点 × 清除） | 与既有 type_name/year 过滤通道复用同一 search 接口；facet 请求只随 kind/query 刷新一次 |
+| K4 | VideoCard 左上角徽章重构为单一纵向堆叠容器 `absolute top-2 left-2 flex flex-col gap-1.5 z-30`：集数徽章→年份徽章→catalogMeta 徽章（分类/更新日期/豆瓣 x.x/TMDB x.x，每项一个同款 `text-[10px] bg-black/70` 徽章）→豆瓣链接。全部普通流布局，不再用 top-[38px] 等绝对偏移 | 修复徽章互相重叠（用户第 3 点）；新增字段纵向排列、样式统一（用户第 4 点）；日期直接显示 `YYYY-MM-DD` 不带"更新"前缀（用户第 5 点）；标题下旧 meta 行删除 |
+| K5 | ShortDramaCard 增加可选 props：`link`（覆盖跳转）、`favoriteSource/favoriteId/favoriteMeta`（收藏记录归属）。首页"成人热门"改为渲染 ShortDramaCard，数据映射：name=title、cover=poster、update_time=catalog_meta.updatedAt、author=type_name、vote_average=doubanScore、link=/play?source&id&title&year&douban_id | 用户："首页成人热门的卡片，使用短剧卡片相同的样式"。默认行为完全不变，短剧页零影响；episode_count:0 不触发集数 fetch |

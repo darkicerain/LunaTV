@@ -267,6 +267,10 @@ export interface ProfileFilterQuery {
   director?: string;
   /** 标签名 */
   tag?: string;
+  /** 地区（精确匹配 profile.region） */
+  region?: string;
+  /** 语言（精确匹配 profile.language） */
+  language?: string;
   /** 年份（精确） */
   year?: number;
   /** 年份下限 */

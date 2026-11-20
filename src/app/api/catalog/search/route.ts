@@ -43,12 +43,15 @@ export async function GET(request: NextRequest) {
     actor: searchParams.get('actor') || undefined,
     director: searchParams.get('director') || undefined,
     tag: searchParams.get('tag') || undefined,
+    region: searchParams.get('region') || undefined,
+    language: searchParams.get('language') || undefined,
     year: Number(searchParams.get('year')) || undefined,
     yearFrom: Number(searchParams.get('year_from')) || undefined,
     yearTo: Number(searchParams.get('year_to')) || undefined
   };
   const hasFilter = Boolean(
     filters.kind || filters.typeName || filters.actor || filters.director || filters.tag ||
+      filters.region || filters.language ||
       filters.year || filters.yearFrom || filters.yearTo
   );
   // 空关键词且无筛选条件：browse 模式，按热度分页浏览全库（只走本地目录，不回源）

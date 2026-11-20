@@ -1,42 +1,39 @@
-/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/exhaustive-deps, no-console */
+/* eslint-disable react-hooks/exhaustive-deps, no-console */
 
 'use client';
 
-import { ChevronRight, Film, Tv, Calendar, Sparkles, Play, Trash2 } from 'lucide-react';
+import {useQuery } from '@tanstack/react-query';
+import { Calendar, ChevronRight, Film, Play, Sparkles, Trash2,Tv } from 'lucide-react';
 import Link from 'next/link';
-import { Suspense, useEffect, useState, useRef, useMemo, useReducer, useTransition } from 'react';
-import { useQuery, queryOptions } from '@tanstack/react-query';
+import { useEffect, useMemo, useReducer, useRef, useState, useTransition } from 'react';
 
+import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 import {
   BangumiCalendarData,
 } from '@/lib/bangumi.client';
-import { cleanExpiredCache, clearRecommendsCache } from '@/lib/shortdrama-cache';
-import { ShortDramaItem, ReleaseCalendarItem } from '@/lib/types';
-import { useClearFavoritesMutation } from '@/hooks/useFavoritesMutations';
-import { useClearRemindersMutation } from '@/hooks/useRemindersMutations';
-import { useHomePageQueries } from '@/hooks/useHomePageQueries';
-import { useTMDBLogos } from '@/hooks/useTMDBLogo';
 import { getDoubanDetails } from '@/lib/douban.client';
+import { cleanExpiredCache, clearRecommendsCache } from '@/lib/shortdrama-cache';
+import { ReleaseCalendarItem, SearchResult,ShortDramaItem } from '@/lib/types';
 import { DoubanItem } from '@/lib/types';
-import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
-import { CinematicLoadingFallback } from '@/components/CinematicLoadingFallback';
-import { useFavoritesQuery } from '@/hooks/useFavoritesQuery';
-import { usePlayRecordsQuery } from '@/hooks/usePlayRecordsQuery';
-import { useRemindersQuery } from '@/hooks/useRemindersQuery';
+import { useClearFavoritesMutation } from '@/hooks/useFavoritesMutations';
+import { useHomePageQueries } from '@/hooks/useHomePageQueries';
+import { useClearRemindersMutation } from '@/hooks/useRemindersMutations';
+import { useTMDBLogos } from '@/hooks/useTMDBLogo';
 import { useWatchingUpdatesQuery } from '@/hooks/useWatchingUpdates';
 
 import CapsuleSwitch from '@/components/CapsuleSwitch';
+import { CinematicLoadingFallback } from '@/components/CinematicLoadingFallback';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import ContinueWatching from '@/components/ContinueWatching';
 import HeroBanner from '@/components/HeroBanner';
 import PageLayout from '@/components/PageLayout';
 import ScrollableRow from '@/components/ScrollableRow';
 import SectionTitle from '@/components/SectionTitle';
 import ShortDramaCard from '@/components/ShortDramaCard';
-import SkeletonCard from '@/components/SkeletonCard';
 import { useSite } from '@/components/SiteProvider';
+import SkeletonCard from '@/components/SkeletonCard';
 import { TelegramWelcomeModal } from '@/components/TelegramWelcomeModal';
 import VideoCard from '@/components/VideoCard';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 // 🎯 优化：合并状态管理 - 使用 useReducer 减少重渲染
 interface HomeState {
@@ -1651,22 +1648,31 @@ function HomeClient({ initialConfig }: {
                   </Link>
                 </div>
                 <ScrollableRow enableVirtualization={true}>
-                  {hotAdults.map((item, index) => (
-                    <VideoCard
-                      key={`${item.source}-${item.id}-${index}`}
-                      id={item.id}
-                      title={item.title}
-                      poster={item.poster}
-                      year={item.year}
-                      episodes={0}
-                      source={item.source}
-                      source_name={item.source_name}
-                      remarks={item.remarks || undefined}
-                      douban_id={item.douban_id}
-                      from="search"
-                      type="tv"
-                    />
-                  ))}
+                  {hotAdults.map((item, index) => {
+                    // 与短剧热门一致的卡片样式（§19）。数据映射自本地目录结果
+                    const meta = (item as SearchResult & { catalog_meta?: { doubanScore?: number | null; updatedAt?: number | null } }).catalog_meta;
+                    const link = `/play?source=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.id)}&title=${encodeURIComponent(item.title)}${item.year ? `&year=${encodeURIComponent(item.year)}` : ''}${item.douban_id ? `&douban_id=${item.douban_id}` : ''}`;
+                    return (
+                      <ShortDramaCard
+                        key={`${item.source}-${item.id}-${index}`}
+                        drama={{
+                          id: 0,
+                          name: item.title,
+                          cover: item.poster,
+                          update_time: meta?.updatedAt ? new Date(meta.updatedAt).toISOString() : '',
+                          score: 0,
+                          episode_count: 0,
+                          author: item.type_name || undefined,
+                          vote_average: meta?.doubanScore ?? undefined,
+                        }}
+                        link={link}
+                        favoriteSource={item.source}
+                        favoriteId={item.id}
+                        favoriteMeta={{ year: item.year, source_name: item.source_name }}
+                        className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      />
+                    );
+                  })}
                 </ScrollableRow>
               </section>
               )}

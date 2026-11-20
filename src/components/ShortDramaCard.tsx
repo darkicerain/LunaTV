@@ -1,30 +1,30 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 'use client';
 
-import { Play, Star, Heart, ExternalLink, PlayCircle, Sparkles } from 'lucide-react';
-import { useRouter } from 'next/navigation';
-import { memo, useEffect, useState, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { ExternalLink, Heart, Play, PlayCircle, Sparkles,Star } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { memo, useCallback,useEffect, useState } from 'react';
 
-import { useLongPress } from '@/hooks/useLongPress';
-import { useToggleFavoriteMutation } from '@/hooks/useFavoritesMutations';
-import { useIsFavoritedQuery } from '@/hooks/useFavoritesQuery';
 import { isAIRecommendFeatureDisabled } from '@/lib/ai-recommend.client';
 import {
-  saveFavorite,
   deleteFavorite,
   generateStorageKey,
+  saveFavorite,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
-import {
-  SHORTDRAMA_CACHE_EXPIRE,
-  getCacheKey,
-  getCache,
-  setCache,
-} from '@/lib/shortdrama-cache';
 import { loadedImageUrls } from '@/lib/imageCache';
+import {
+  getCache,
+  getCacheKey,
+  setCache,
+  SHORTDRAMA_CACHE_EXPIRE,
+} from '@/lib/shortdrama-cache';
 import { ShortDramaItem } from '@/lib/types';
+import { useToggleFavoriteMutation } from '@/hooks/useFavoritesMutations';
+import { useIsFavoritedQuery } from '@/hooks/useFavoritesQuery';
+import { useLongPress } from '@/hooks/useLongPress';
 
 import AIRecommendModal from '@/components/AIRecommendModal';
 import MobileActionSheet from '@/components/MobileActionSheet';
@@ -35,6 +35,14 @@ interface ShortDramaCardProps {
   className?: string;
   aiEnabled?: boolean; // AI功能是否启用
   priority?: boolean; // 图片加载优先级（用于首屏可见图片）
+  /** 覆盖点击/播放跳转（本地目录卡片用，指向聚合播放页） */
+  link?: string;
+  /** 收藏 source（默认 shortdrama；目录卡片传视频源 key） */
+  favoriteSource?: string;
+  /** 收藏 id（默认 drama.id；目录卡片传 vod_id 字符串） */
+  favoriteId?: string;
+  /** 收藏记录附加字段（目录卡片用，覆盖短剧默认值） */
+  favoriteMeta?: { year?: string; source_name?: string };
 }
 
 function ShortDramaCard({
@@ -43,6 +51,10 @@ function ShortDramaCard({
   className = '',
   aiEnabled: aiEnabledProp,
   priority = false,
+  link,
+  favoriteSource,
+  favoriteId,
+  favoriteMeta,
 }: ShortDramaCardProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -65,8 +77,10 @@ function ShortDramaCard({
   const aiEnabled = aiEnabledProp !== undefined ? aiEnabledProp : aiEnabledLocal;
 
   // 短剧的source固定为shortdrama
-  const source = 'shortdrama';
-  const id = drama.id.toString(); // 转换为字符串
+  const source = favoriteSource ?? 'shortdrama';
+  const id = favoriteId ?? drama.id.toString(); // 转换为字符串
+  // 点击/播放跳转：默认短剧播放页；目录卡片传聚合播放页链接
+  const playUrl = link ?? `/play?title=${encodeURIComponent(drama.name)}&shortdrama_id=${drama.id}`;
 
   // 🚀 TanStack Query - 获取收藏状态
   const { data: favoritedStatus } = useIsFavoritedQuery(source, id);
@@ -197,8 +211,8 @@ function ShortDramaCard({
           isFavorited: favorited,
           favorite: {
             title: drama.name,
-            source_name: '短剧',
-            year: '',
+            source_name: favoriteMeta?.source_name ?? '短剧',
+            year: favoriteMeta?.year ?? '',
             cover: drama.cover,
             total_episodes: realEpisodeCount,
             save_time: Date.now(),
@@ -215,7 +229,7 @@ function ShortDramaCard({
         }
       );
     },
-    [favorited, source, id, drama.name, drama.cover, realEpisodeCount, toggleFavoriteMutation]
+    [favorited, source, id, drama.name, drama.cover, realEpisodeCount, toggleFavoriteMutation, favoriteMeta]
   );
 
   // 🚀 数据预取 - 在 hover 时预取收藏数据
@@ -237,18 +251,18 @@ function ShortDramaCard({
 
   // 处理点击事件（跳转到播放页面）
   const handleClick = useCallback(() => {
-    router.push(`/play?title=${encodeURIComponent(drama.name)}&shortdrama_id=${drama.id}`);
-  }, [router, drama.name, drama.id]);
+    router.push(playUrl);
+  }, [router, playUrl]);
 
   // 处理播放（在操作面板中使用）
   const handlePlay = useCallback(() => {
-    window.location.href = `/play?title=${encodeURIComponent(drama.name)}&shortdrama_id=${drama.id}`;
-  }, [drama.name, drama.id]);
+    window.location.href = playUrl;
+  }, [playUrl]);
 
   // 处理新标签页播放
   const handlePlayInNewTab = useCallback(() => {
-    window.open(`/play?title=${encodeURIComponent(drama.name)}&shortdrama_id=${drama.id}`, '_blank', 'noopener,noreferrer');
-  }, [drama.name, drama.id]);
+    window.open(playUrl, '_blank', 'noopener,noreferrer');
+  }, [playUrl]);
 
   // 配置长按功能
   const longPressProps = useLongPress({
@@ -478,8 +492,8 @@ function ShortDramaCard({
                 } else {
                   await saveFavorite(source, id, {
                     title: drama.name,
-                    source_name: '短剧',
-                    year: '',
+                    source_name: favoriteMeta?.source_name ?? '短剧',
+                    year: favoriteMeta?.year ?? '',
                     cover: drama.cover,
                     total_episodes: realEpisodeCount,
                     save_time: Date.now(),

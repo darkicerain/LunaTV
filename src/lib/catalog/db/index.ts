@@ -194,6 +194,16 @@ export interface IMCatalogStoreApi {
   searchProfilesFiltered(q: ProfileFilterQuery): CatalogSearchHit[];
   /** 某个 kind 下各源侧分类（type_name）的档案计数（成人频道分类标签行，§16 C3） */
   listKindTypeNames(kind: string): Array<{ name: string; count: number }>;
+  /** 当前品类/关键词上下文下的可点选筛选项：分类/年份/地区/语言（§19） */
+  listProfileFacets(
+    kind: string,
+    query?: string
+  ): {
+    typeNames: Array<{ name: string; count: number }>;
+    years: Array<{ name: string; count: number }>;
+    regions: Array<{ name: string; count: number }>;
+    languages: Array<{ name: string; count: number }>;
+  };
   listPersonSuggestions(prefix: string, limit?: number): Array<{ name: string; count: number }>;
   listTagSuggestions(prefix: string, limit?: number): Array<{ name: string; count: number }>;
 

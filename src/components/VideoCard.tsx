@@ -1189,12 +1189,14 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
             </div>
           )}
 
+          {/* 左上角徽章列：集数 / 年份 / 目录信息 / 豆瓣链接，纵向堆叠避免重叠（§19） */}
+          <div className='absolute top-2 left-2 flex flex-col items-start gap-1.5 z-30'>
           {/* 集数角标 - Netflix/DecoTV 风格 - 左上角 */}
           {/* 即将上映的内容不显示集数徽章（因为是占位符数据）*/}
           {/* 收藏页面：过滤掉99集的占位符显示，只显示真实集数 */}
           {actualEpisodes && actualEpisodes > 1 && !isUpcoming && !(from === 'favorite' && actualEpisodes === 99) && (
             <div
-              className='absolute top-2 left-2 flex items-stretch overflow-hidden rounded-md shadow-lg transition-all duration-300 ease-out group-hover:scale-105 z-30'
+              className='flex items-stretch overflow-hidden rounded-md shadow-lg transition-all duration-300 ease-out group-hover:scale-105'
               style={{
                 WebkitUserSelect: 'none',
                 userSelect: 'none',
@@ -1225,14 +1227,10 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
             </div>
           )}
 
-          {/* 年份徽章 - Netflix 风格 - 左上角第二位 */}
+          {/* 年份徽章 - Netflix 风格 - 徽章列第二位 */}
           {config.showYear && actualYear && actualYear !== 'unknown' && actualYear.trim() !== '' && (
             <div
-              className={`absolute left-2 flex items-center bg-black/70 backdrop-blur-sm px-2 py-0.5 rounded-md shadow-lg text-white/80 text-[10px] font-medium transition-all duration-300 ease-out group-hover:scale-105 z-30 ${
-                actualEpisodes && actualEpisodes > 1 && !isUpcoming && !(from === 'favorite' && actualEpisodes === 99)
-                  ? 'top-[38px]'  // 有集数徽章时向下偏移
-                  : 'top-2'
-              }`}
+              className='flex items-center bg-black/70 backdrop-blur-sm px-2 py-0.5 rounded-md shadow-lg text-white/80 text-[10px] font-medium transition-all duration-300 ease-out group-hover:scale-105'
               style={{
                 WebkitUserSelect: 'none',
                 userSelect: 'none',
@@ -1246,6 +1244,89 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
               {actualYear}
             </div>
           )}
+
+          {/* 目录信息徽章 - 与年份同款样式，依次纵向排列（§19） */}
+          {catalogMeta && (() => {
+            const fmtCardDate = (ts: number) => {
+              const d = new Date(ts);
+              const p = (n: number) => String(n).padStart(2, '0');
+              return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+            };
+            const badgeClass =
+              'flex items-center bg-black/70 backdrop-blur-sm px-2 py-0.5 rounded-md shadow-lg text-white/80 text-[10px] font-medium transition-all duration-300 ease-out group-hover:scale-105';
+            const badgeStyle = {
+              WebkitUserSelect: 'none',
+              userSelect: 'none',
+              WebkitTouchCallout: 'none',
+            } as React.CSSProperties;
+            const badgeCtx = (e: React.MouseEvent) => {
+              e.preventDefault();
+              return false;
+            };
+            const metaBadges: string[] = [];
+            if (catalogMeta.typeName) metaBadges.push(catalogMeta.typeName);
+            if (catalogMeta.updatedAt) metaBadges.push(fmtCardDate(catalogMeta.updatedAt));
+            if (catalogMeta.doubanScore) metaBadges.push(`豆瓣 ${catalogMeta.doubanScore.toFixed(1)}`);
+            if (catalogMeta.tmdbScore) metaBadges.push(`TMDB ${catalogMeta.tmdbScore.toFixed(1)}`);
+            return metaBadges.map((text) => (
+              <div
+                key={text}
+                className={badgeClass}
+                style={badgeStyle}
+                onContextMenu={badgeCtx}
+              >
+                {text}
+              </div>
+            ));
+          })()}
+
+          {/* 豆瓣链接 - 徽章列最后一位 */}
+          {config.showDoubanLink && actualDoubanId && actualDoubanId !== 0 && (
+            <a
+              href={
+                isBangumi
+                  ? `https://bgm.tv/subject/${actualDoubanId.toString()}`
+                  : `https://movie.douban.com/subject/${actualDoubanId.toString()}`
+              }
+              target='_blank'
+              rel='noopener noreferrer'
+              onClick={(e) => e.stopPropagation()}
+              className='opacity-0 -translate-x-2 transition-all duration-300 ease-in-out delay-100 sm:group-hover:opacity-100 sm:group-hover:translate-x-0'
+              style={{
+                WebkitUserSelect: 'none',
+                userSelect: 'none',
+                WebkitTouchCallout: 'none',
+              } as React.CSSProperties}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                return false;
+              }}
+            >
+              <div
+                className='bg-green-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'
+                style={{
+                  WebkitUserSelect: 'none',
+                  userSelect: 'none',
+                  WebkitTouchCallout: 'none',
+                } as React.CSSProperties}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  return false;
+                }}
+              >
+                <Link
+                  size={16}
+                  style={{
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none',
+                    WebkitTouchCallout: 'none',
+                    pointerEvents: 'none',
+                  } as React.CSSProperties}
+                />
+              </div>
+            </a>
+          )}
+          </div>
 
           {/* 已完结徽章 - Netflix 风格 - 底部左侧 */}
           {remarks && isSeriesCompleted(remarks) && (
@@ -1314,53 +1395,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
                 <Star size={10} className="fill-current mb-0.5" />
                 <span className="text-[10px] @[180px]:text-xs font-extrabold leading-none">{rate}</span>
               </div>
-          )}
-
-          {/* 豆瓣链接 */}
-          {config.showDoubanLink && actualDoubanId && actualDoubanId !== 0 && (
-            <a
-              href={
-                isBangumi
-                  ? `https://bgm.tv/subject/${actualDoubanId.toString()}`
-                  : `https://movie.douban.com/subject/${actualDoubanId.toString()}`
-              }
-              target='_blank'
-              rel='noopener noreferrer'
-              onClick={(e) => e.stopPropagation()}
-              className='absolute top-2 left-2 opacity-0 -translate-x-2 transition-all duration-300 ease-in-out delay-100 sm:group-hover:opacity-100 sm:group-hover:translate-x-0'
-              style={{
-                WebkitUserSelect: 'none',
-                userSelect: 'none',
-                WebkitTouchCallout: 'none',
-              } as React.CSSProperties}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                return false;
-              }}
-            >
-              <div
-                className='bg-green-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'
-                style={{
-                  WebkitUserSelect: 'none',
-                  userSelect: 'none',
-                  WebkitTouchCallout: 'none',
-                } as React.CSSProperties}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  return false;
-                }}
-              >
-                <Link
-                  size={16}
-                  style={{
-                    WebkitUserSelect: 'none',
-                    userSelect: 'none',
-                    WebkitTouchCallout: 'none',
-                    pointerEvents: 'none',
-                  } as React.CSSProperties}
-                />
-              </div>
-            </a>
           )}
 
           {/* 聚合播放源指示器 - Netflix 统一风格 */}
@@ -1637,26 +1671,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
               ></div>
             </div>
           </div>
-
-          {/* 本地目录卡片：分类 / 更新日期 / 豆瓣、TMDB 评分（§18） */}
-          {catalogMeta && (() => {
-            const fmtCardDate = (ts: number) => {
-              const d = new Date(ts);
-              const p = (n: number) => String(n).padStart(2, '0');
-              return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-            };
-            const metaParts: string[] = [];
-            if (catalogMeta.typeName) metaParts.push(catalogMeta.typeName);
-            if (catalogMeta.updatedAt) metaParts.push(`更新 ${fmtCardDate(catalogMeta.updatedAt)}`);
-            if (catalogMeta.doubanScore) metaParts.push(`豆瓣 ${catalogMeta.doubanScore.toFixed(1)}`);
-            if (catalogMeta.tmdbScore) metaParts.push(`TMDB ${catalogMeta.tmdbScore.toFixed(1)}`);
-            if (!metaParts.length) return null;
-            return (
-              <div className='mt-1 text-[11px] leading-tight text-gray-500 dark:text-gray-400'>
-                <div className='truncate'>{metaParts.join(' · ')}</div>
-              </div>
-            );
-          })()}
 
           {config.showSourceName && source_name && (() => {
             // 智能显示source_name：如果有上映状态标记，优先显示状态；否则显示来源

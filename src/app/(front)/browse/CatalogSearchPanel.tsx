@@ -41,6 +41,13 @@ interface SuggestItem {
   count: number;
 }
 
+interface FacetGroup {
+  typeNames: SuggestItem[];
+  years: SuggestItem[];
+  regions: SuggestItem[];
+  languages: SuggestItem[];
+}
+
 export default function CatalogSearchPanel({
   query,
   kind
@@ -54,6 +61,11 @@ export default function CatalogSearchPanel({
   const [director, setDirector] = useState('');
   const [tag, setTag] = useState('');
   const [year, setYear] = useState('');
+  // 点击筛选（§19）：分类/年份/地区/语言
+  const [typeName, setTypeName] = useState('');
+  const [region, setRegion] = useState('');
+  const [language, setLanguage] = useState('');
+  const [facets, setFacets] = useState<FacetGroup | null>(null);
 
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -77,12 +89,15 @@ export default function CatalogSearchPanel({
       if (director) sp.set('director', director);
       if (tag) sp.set('tag', tag);
       if (year) sp.set('year', year);
+      if (typeName) sp.set('type_name', typeName);
+      if (region) sp.set('region', region);
+      if (language) sp.set('language', language);
       sp.set('mode', 'catalog');
       sp.set('limit', String(pageSize));
       sp.set('offset', String(off));
       return `/api/catalog/search?${sp.toString()}`;
     },
-    [kind, query, actor, director, tag, year]
+    [kind, query, actor, director, tag, year, typeName, region, language]
   );
 
   const load = useCallback(
@@ -112,6 +127,23 @@ export default function CatalogSearchPanel({
     const t = setTimeout(() => load(0, true), 350);
     return () => clearTimeout(t);
   }, [load]);
+
+  // 筛选项（分类/年份/地区/语言）：只随品类与关键词刷新，不随已选筛选项变化
+  useEffect(() => {
+    const t = setTimeout(async () => {
+      try {
+        const sp = new URLSearchParams();
+        if (kind) sp.set('kind', kind);
+        if (query.trim()) sp.set('q', query.trim());
+        const res = await fetch(`/api/catalog/facets?${sp.toString()}`);
+        const data = await res.json();
+        setFacets(data.facets ?? null);
+      } catch {
+        setFacets(null);
+      }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [kind, query]);
 
   // 补全查询
   useEffect(() => {
@@ -154,6 +186,23 @@ export default function CatalogSearchPanel({
     activeChips.push({ label: `标签: ${tag}`, onClear: () => setTag('') });
   if (year)
     activeChips.push({ label: `年份: ${year}`, onClear: () => setYear('') });
+  if (typeName)
+    activeChips.push({ label: `分类: ${typeName}`, onClear: () => setTypeName('') });
+  if (region)
+    activeChips.push({ label: `地区: ${region}`, onClear: () => setRegion('') });
+  if (language)
+    activeChips.push({ label: `语言: ${language}`, onClear: () => setLanguage('') });
+
+  // 点击筛选行（§19）：当前品类/关键词上下文下的分类、年份、地区、语言
+  const facetRows: Array<{ title: string; items: SuggestItem[]; value: string; onPick: (v: string) => void }> = [];
+  if (facets?.typeNames?.length)
+    facetRows.push({ title: '分类', items: facets.typeNames, value: typeName, onPick: setTypeName });
+  if (facets?.years?.length)
+    facetRows.push({ title: '年份', items: facets.years, value: year, onPick: setYear });
+  if (facets?.regions?.length)
+    facetRows.push({ title: '地区', items: facets.regions, value: region, onPick: setRegion });
+  if (facets?.languages?.length)
+    facetRows.push({ title: '语言', items: facets.languages, value: language, onPick: setLanguage });
 
   return (
     <div className="py-4">
@@ -233,6 +282,43 @@ export default function CatalogSearchPanel({
           className="w-20 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
         />
       </div>
+
+      {/* 点击筛选：当前上下文下的分类/年份/地区/语言（§19） */}
+      {facetRows.length > 0 && (
+        <div className="mb-4 space-y-2">
+          {facetRows.map((row) => (
+            <div key={row.title} className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0 w-10">
+                {row.title}
+              </span>
+              <button
+                onClick={() => row.onPick('')}
+                className={`px-2 py-0.5 rounded-full text-xs transition-colors ${
+                  row.value === ''
+                    ? 'bg-green-600 text-white'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'
+                }`}
+              >
+                全部
+              </button>
+              {row.items.slice(0, 24).map((it) => (
+                <button
+                  key={it.name}
+                  onClick={() => row.onPick(it.name)}
+                  className={`px-2 py-0.5 rounded-full text-xs transition-colors ${
+                    row.value === it.name
+                      ? 'bg-green-600 text-white'
+                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'
+                  }`}
+                >
+                  {it.name}
+                  <span className="ml-1 opacity-60">{it.count}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* 已选筛选条件 */}
       {activeChips.length > 0 && (
