@@ -12,17 +12,33 @@ import { getConfig } from '@/lib/config';
 import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
 
 import { getCatalogStore } from './db';
-import type { CatalogProfile } from './types';
+import type { CatalogExternalId, CatalogProfile } from './types';
 
 export interface EnrichMeta {
   canonicalTitle?: string;
   poster?: string;
   year?: number;
   typeName?: string;
+  region?: string;
+  language?: string;
+  summary?: string;
   actors?: string[];
   directors?: string[];
   genres?: string[];
+  /** 该来源的评分（豆瓣 rating.value / TMDB vote_average） */
+  score?: number;
+  /** 评分人数 */
+  voteCount?: number;
+  /** 外部接口回传的其它外部 ID（如 TMDB external_ids.douban_id） */
+  extraExtIds?: Array<{ type: 'douban' | 'imdb'; value: string }>;
 }
+
+const joinList = (arr: unknown): string | undefined => {
+  const list = Array.isArray(arr)
+    ? arr.map((x) => String(x ?? '').trim()).filter(Boolean)
+    : [];
+  return list.length ? list.join('/') : undefined;
+};
 
 async function fetchJsonWithTimeout(
   url: string,
@@ -41,11 +57,11 @@ async function fetchJsonWithTimeout(
   }
 }
 
-/** 豆瓣移动端 API 取标题/海报/年份（电影失败自动尝试电视剧端点） */
+/** 豆瓣移动端 API 取标题/海报/年份/评分/地区/语言/简介（电影失败自动尝试电视剧端点） */
 export async function fetchDoubanMeta(doubanId: string): Promise<EnrichMeta | null> {
   for (const kind of ['movie', 'tv'] as const) {
     const data = await fetchJsonWithTimeout(
-      `https://m.douban.com/rexxar/api/v2/${kind}/${encodeURIComponent(doubanId)}?for_mobile=1`,
+      `https://m.douban.com/rexxar/api/v2/${kind}/${encodeURIComponent(doubanId)}?for_mobile=1&summary_detail=1`,
       12000,
       {
         'User-Agent': DEFAULT_USER_AGENT,
@@ -62,12 +78,20 @@ export async function fetchDoubanMeta(doubanId: string): Promise<EnrichMeta | nu
     const genres = Array.isArray(data.genres)
       ? data.genres.map((g: any) => String(g ?? '')).filter(Boolean)
       : [];
+    const ratingScore = Number(data.rating?.value ?? 0);
+    const ratingVotes = Number(data.rating?.count ?? 0);
+    const summary = String(data.summary ?? '').trim();
     return {
       canonicalTitle: String(data.title),
       poster: data.pic?.large || data.pic?.normal || undefined,
       year: Number.isFinite(year) ? year : undefined,
       typeName: genres.length ? genres.join('/') : undefined,
       genres: genres.length ? genres : undefined,
+      region: joinList(data.countries) || joinList(data.regions),
+      language: joinList(data.languages),
+      summary: summary || undefined,
+      score: ratingScore > 0 ? ratingScore : undefined,
+      voteCount: ratingVotes > 0 ? ratingVotes : undefined,
       actors: names(data.actors).slice(0, 30),
       directors: names(data.directors).slice(0, 10)
     };
@@ -115,14 +139,34 @@ export async function fetchTmdbMeta(tmdbId: string, apiKey: string): Promise<Enr
     .map((c: any) => String(c?.name ?? ''))
     .filter(Boolean)
     .slice(0, 30);
+  const overview = String(source.overview ?? '').trim();
+  // external_ids 接口可能带回 douban_id，用于回填外部 ID
+  const ext = await fetchJsonWithTimeout(
+    `https://api.themoviedb.org/3/${source.id === movie?.id ? 'movie' : 'tv'}/${encodeURIComponent(String(source.id))}/external_ids?api_key=${encodeURIComponent(apiKey)}`,
+    10000,
+    { 'User-Agent': DEFAULT_USER_AGENT }
+  );
+  const extraExtIds: Array<{ type: 'douban' | 'imdb'; value: string }> = [];
+  const doubanFromTmdb = String(ext?.douban_id ?? '').trim();
+  if (doubanFromTmdb) extraExtIds.push({ type: 'douban', value: doubanFromTmdb });
+  const imdb = String(ext?.imdb_id || source.imdb_id || '').trim();
+  if (imdb) extraExtIds.push({ type: 'imdb', value: imdb });
+  const score = Number(source.vote_average ?? 0);
+  const voteCount = Number(source.vote_count ?? 0);
   return {
     canonicalTitle: String(source.title || source.name || ''),
     poster: source.poster_path ? `https://image.tmdb.org/t/p/w500${source.poster_path}` : undefined,
     year: Number.isFinite(year) ? year : undefined,
     typeName: genres || undefined,
     genres: genreNames.length ? genreNames : undefined,
+    region: joinList(source.origin_country),
+    language: String(source.original_language ?? '').trim() || undefined,
+    summary: overview || undefined,
+    score: score > 0 ? score : undefined,
+    voteCount: voteCount > 0 ? voteCount : undefined,
     actors: actors.length ? actors : undefined,
-    directors: directors.length ? directors : undefined
+    directors: directors.length ? directors : undefined,
+    extraExtIds: extraExtIds.length ? extraExtIds : undefined
   };
 }
 
@@ -150,11 +194,44 @@ export async function enrichCluster(
     (profile.primary_ext_type === 'tmdb' ? profile.primary_ext_id : undefined) ||
     ids.find((e) => e.id_type === 'tmdb')?.id_value;
 
+  /** 评分写入外部 ID 记录，并把接口回传的额外外部 ID 补入 */
+  const persistExt = async (
+    idType: string,
+    value: string,
+    meta: EnrichMeta
+  ): Promise<void> => {
+    try {
+      await store.addExtId({
+        id_type: idType as CatalogExternalId['id_type'],
+        id_value: value,
+        cluster_id: clusterId,
+        rating: meta.score ?? null,
+        vote_count: meta.voteCount ?? null,
+        created_at: Date.now()
+      });
+      for (const x of meta.extraExtIds ?? []) {
+        const exists = await store.getExtId(x.type, x.value);
+        if (exists && exists.cluster_id !== clusterId) continue;
+        await store.addExtId({
+          id_type: x.type,
+          id_value: x.value,
+          cluster_id: clusterId,
+          created_at: Date.now()
+        });
+      }
+    } catch (err) {
+      console.warn('[enrich] 外部 ID 评分写入失败', clusterId, (err as Error)?.message ?? err);
+    }
+  };
+
   // 优先级 1：豆瓣
   if (doubanId) {
     const meta = await fetchDoubanMeta(String(doubanId));
-    if (meta && (await store.applyEnrichedMeta(clusterId, meta, 'douban', Date.now()))) {
-      return { applied: 'douban' };
+    if (meta) {
+      await persistExt('douban', String(doubanId), meta);
+      if (await store.applyEnrichedMeta(clusterId, meta, 'douban', Date.now())) {
+        return { applied: 'douban' };
+      }
     }
   }
   // 优先级 2：TMDB
@@ -163,8 +240,11 @@ export async function enrichCluster(
     const apiKey = cfg.SiteConfig?.TMDBApiKey || '';
     if (apiKey) {
       const meta = await fetchTmdbMeta(String(tmdbId), apiKey);
-      if (meta && (await store.applyEnrichedMeta(clusterId, meta, 'tmdb', Date.now()))) {
-        return { applied: 'tmdb' };
+      if (meta) {
+        await persistExt('tmdb', String(tmdbId), meta);
+        if (await store.applyEnrichedMeta(clusterId, meta, 'tmdb', Date.now())) {
+          return { applied: 'tmdb' };
+        }
       }
     } else {
       return { applied: null, reason: 'TMDBApiKey 未配置' };
@@ -181,15 +261,24 @@ export async function enrichCluster(
 export async function enrichProfiles(opts: {
   limit?: number;
   onlyMissingPoster?: boolean;
-}): Promise<{ scanned: number; douban: number; tmdb: number; failed: number }> {
+  kinds?: string[];
+}): Promise<{ scanned: number; douban: number; tmdb: number; failed: number; skipped: number }> {
   const store = getCatalogStore();
-  if (!store) return { scanned: 0, douban: 0, tmdb: 0, failed: 0 };
+  if (!store) {
+    return { scanned: 0, douban: 0, tmdb: 0, failed: 0, skipped: 0 };
+  }
   const list: CatalogProfile[] = await store.listProfilesNeedingMeta(
     opts.limit ?? 50,
     opts.onlyMissingPoster ?? true
   );
-  const out = { scanned: list.length, douban: 0, tmdb: 0, failed: 0 };
+  const out = { scanned: list.length, douban: 0, tmdb: 0, failed: 0, skipped: 0 };
+  const kinds = opts.kinds ?? ['tv', 'movie'];
   for (const p of list) {
+    // 任务 7：只对 tv/movie 同步豆瓣/TMDB 元数据，其它品类跳过
+    if (!kinds.includes(p.kind)) {
+      out.skipped++;
+      continue;
+    }
     const r = await enrichCluster(p.cluster_id);
     if (r.applied === 'douban') out.douban++;
     else if (r.applied === 'tmdb') out.tmdb++;

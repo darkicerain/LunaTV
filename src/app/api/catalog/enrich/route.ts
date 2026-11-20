@@ -36,7 +36,10 @@ export async function POST(request: NextRequest) {
 
   if (body?.matchDouban) {
     const limit = Number.isFinite(Number(body.limit)) ? Number(body.limit) : 20;
-    const r = await matchProfilesMissingDouban({ limit });
+    const r = await matchProfilesMissingDouban({
+      limit,
+      kinds: Array.isArray(body.kinds) ? body.kinds.map(String) : undefined
+    });
     return NextResponse.json(r);
   }
 
@@ -44,7 +47,8 @@ export async function POST(request: NextRequest) {
     const limit = Number.isFinite(Number(body.limit)) ? Number(body.limit) : 50;
     const r = await enrichProfiles({
       limit,
-      onlyMissingPoster: body.onlyMissingPoster !== false
+      onlyMissingPoster: body.onlyMissingPoster !== false,
+      kinds: Array.isArray(body.kinds) ? body.kinds.map(String) : undefined
     });
     return NextResponse.json(r);
   }

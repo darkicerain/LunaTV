@@ -36,6 +36,19 @@ export interface CatalogProfile {
   episode_count_max: number;
   primary_ext_type?: ExtIdType | null;
   primary_ext_id?: string | null;
+  /** 地区/语言（豆瓣 countries/languages > TMDB origin_country/original_language > CMS vod_area/vod_lang） */
+  region?: string | null;
+  language?: string | null;
+  /** 简介（豆瓣 summary > TMDB overview > CMS vod_content） */
+  summary?: string | null;
+  /** 更新状态备注（如"更新至20集"/"已完结"），取信优先级同展示字段 */
+  remarks?: string | null;
+  /** 豆瓣评分与评价人数（豆瓣 rating.value / rating.count） */
+  douban_score?: number | null;
+  douban_votes?: number | null;
+  /** TMDB 评分与评价数（vote_average / vote_count） */
+  tmdb_score?: number | null;
+  tmdb_votes?: number | null;
   /** 展示元数据来源与其优先级（见 META_SOURCE_RANK） */
   meta_source?: MetaSource | string;
   meta_rank?: number;
@@ -55,6 +68,10 @@ export interface CatalogMember {
   raw_title: string;
   raw_year: number;
   remarks?: string | null;
+  /** CMS 侧的地区/语言/简介（vod_area / vod_lang / vod_content） */
+  region?: string | null;
+  language?: string | null;
+  summary?: string | null;
   episode_group_cnt: number;
   has_ext_id: number;
   first_seen_at: number;
@@ -69,6 +86,9 @@ export interface CatalogExternalId {
   id_value: string;
   cluster_id: string;
   source_key?: string | null;
+  /** 该外部站点自身的评分（豆瓣 rating.value / TMDB vote_average），同步时写入 */
+  rating?: number | null;
+  vote_count?: number | null;
   created_at: number;
 }
 
@@ -159,6 +179,12 @@ export interface IngestCandidate {
   /** 演职人员（来自源数据或详情），用于演员/导演入库与判重打分 */
   actors?: string[];
   directors?: string[];
+  /** CMS 侧地区/语言/简介（vod_area / vod_lang / vod_content） */
+  region?: string;
+  language?: string;
+  summary?: string;
+  /** CMS 自带的豆瓣评分（vod_douban_score），用于判重评分接近度信号 */
+  doubanScore?: number;
 }
 
 /** 判重决策结果（§4：L0-L5） */
@@ -212,6 +238,17 @@ export interface CatalogSearchHit {
   poster?: string | null;
   primaryExtType?: string | null;
   primaryExtId?: string | null;
+  /** 档案级地区/语言/简介/评分（列表展示用） */
+  region?: string | null;
+  language?: string | null;
+  summary?: string | null;
+  remarks?: string | null;
+  doubanScore?: number | null;
+  doubanVotes?: number | null;
+  tmdbScore?: number | null;
+  tmdbVotes?: number | null;
+  /** 档案内容最近更新时间（毫秒），列表展示"更新日期"用 */
+  updatedAt?: number | null;
   /** 展示元数据的取信来源（douban/tmdb/cms） */
   metaSource?: string | null;
   metaRank?: number;

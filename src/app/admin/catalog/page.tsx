@@ -416,7 +416,9 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
           if (d.applied) openCluster(clusterId);
           else onError(`充实失败：${d.reason || '未知原因'}`);
         } else {
-          alert(`批量充实完成：扫描 ${d.scanned}，豆瓣 ${d.douban}，TMDB ${d.tmdb}，失败 ${d.failed}`);
+          alert(
+            `批量充实完成：扫描 ${d.scanned}，豆瓣 ${d.douban}，TMDB ${d.tmdb}，跳过(非影视) ${d.skipped ?? 0}，失败 ${d.failed}`
+          );
         }
       })
       .catch(onError)
@@ -428,7 +430,7 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
     api('/api/catalog/enrich', { method: 'POST', body: JSON.stringify({ matchDouban: true, limit: 20 }) })
       .then((d) => {
         alert(
-          `豆瓣搜索匹配完成：扫描 ${d.scanned}，命中 ${d.matched}，充实 ${d.enriched}，未匹配 ${d.noMatch}，失败 ${d.failed}`
+          `豆瓣搜索匹配完成：扫描 ${d.scanned}，命中 ${d.matched}，充实 ${d.enriched}，未匹配 ${d.noMatch}，跳过(非影视) ${d.skipped ?? 0}，失败 ${d.failed}`
         );
       })
       .catch(onError)

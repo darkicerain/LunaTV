@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { SearchResult } from '@/lib/types';
 
+import CatalogCardMeta from '@/components/CatalogCardMeta';
 import VideoCard from '@/components/VideoCard';
 
 const KINDS: Array<{ value: string; label: string }> = [
@@ -248,26 +249,29 @@ export default function CatalogSearchPanel({
             {grouped.map(([key, group]) => {
               const first = group[0];
               return (
-                <VideoCard
-                  key={key}
-                  id={first.id}
-                  title={first.title}
-                  poster={first.poster}
-                  year={first.year}
-                  episodes={0}
-                  source={first.source}
-                  source_name={first.source_name}
-                  remarks={first.remarks || undefined}
-                  douban_id={first.douban_id}
-                  from="search"
-                  type={
-                    kind === 'movie'
-                      ? 'movie'
-                      : kind === 'tv' || kind === 'short' || kind === 'adult'
-                        ? 'tv'
-                        : 'movie'
-                  }
-                />
+                <div key={key}>
+                  <VideoCard
+                    id={first.id}
+                    title={first.title}
+                    poster={first.poster}
+                    year={first.year}
+                    episodes={0}
+                    source={first.source}
+                    source_name={undefined}
+                    remarks={first.remarks || undefined}
+                    douban_id={first.douban_id}
+                    from="search"
+                    type={
+                      kind === 'movie'
+                        ? 'movie'
+                        : kind === 'tv' || kind === 'short' || kind === 'adult'
+                          ? 'tv'
+                          : 'movie'
+                    }
+                  />
+                  {/* 任务 3：不展示视频源，改展示分类/更新日期/双评分/remarks */}
+                  <CatalogCardMeta item={first} />
+                </div>
               );
             })}
           </div>

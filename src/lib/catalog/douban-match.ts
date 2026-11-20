@@ -32,6 +32,8 @@ export interface DoubanCandidate {
   id: string;
   title: string;
   year: number;
+  /** suggest 接口的 type：movie/tv，用于与档案 kind 校验 */
+  type?: string;
 }
 
 /**
@@ -92,7 +94,8 @@ export async function searchDoubanSubjects(keyword: string): Promise<DoubanCandi
           id: String(s.id),
           // 优先 sub_title（如 "庆余年 第一季"），保留季标记供归一化抽取
           title: String(s.sub_title || s.title),
-          year: Number.isFinite(year) ? year : 0
+          year: Number.isFinite(year) ? year : 0,
+          type: s.type ? String(s.type) : undefined
         };
       });
   } catch (e) {
@@ -136,7 +139,16 @@ export function scoreDoubanCandidate(
     score += 0.1; // 年份缺失只给少量分
   }
 
-  return Math.min(score, 1);
+  // 品类校验（CATALOG_DECISIONS §17）：suggest 接口回传的 type 与档案 kind 一致加分，
+  // 明确不一致（电影↔剧集）轻微减分，避免同名不同载体误匹配
+  const candKind = candidate.type === 'movie' ? 'movie' : candidate.type === 'tv' ? 'tv' : '';
+  const profileKind = profile.kind === 'movie' || profile.kind === 'tv' ? profile.kind : '';
+  if (candKind && profileKind) {
+    if (candKind === profileKind) score += 0.05;
+    else score -= 0.05;
+  }
+
+  return Math.min(Math.max(score, 0), 1);
 }
 
 /** 对单个档案执行豆瓣搜索匹配。返回命中的豆瓣 ID；未达阈值返回 null */
@@ -188,19 +200,29 @@ export async function matchDoubanIdForProfile(
  */
 export async function matchProfilesMissingDouban(opts: {
   limit?: number;
+  kinds?: string[];
 }): Promise<{
   scanned: number;
   matched: number;
   enriched: number;
   noMatch: number;
   failed: number;
+  skipped: number;
 }> {
   const store = getCatalogStore();
-  if (!store) return { scanned: 0, matched: 0, enriched: 0, noMatch: 0, failed: 0 };
+  if (!store) {
+    return { scanned: 0, matched: 0, enriched: 0, noMatch: 0, failed: 0, skipped: 0 };
+  }
   const list = await store.listProfilesWithoutExtId('douban', opts.limit ?? 20);
-  const out = { scanned: list.length, matched: 0, enriched: 0, noMatch: 0, failed: 0 };
+  const out = { scanned: list.length, matched: 0, enriched: 0, noMatch: 0, failed: 0, skipped: 0 };
+  const kinds = opts.kinds ?? ['tv', 'movie'];
   for (const p of list) {
     try {
+      // 任务 7：只针对 tv/movie 做豆瓣匹配与同步，其它品类跳过
+      if (!kinds.includes(p.kind)) {
+        out.skipped++;
+        continue;
+      }
       // 简易限流：豆瓣接口不宜高频
       await new Promise((r) => setTimeout(r, 500));
       const m = await matchDoubanIdForProfile(p);

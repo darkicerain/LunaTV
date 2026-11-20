@@ -36,8 +36,22 @@ interface ListItem {
   typeName: string;
   remarks: string;
   doubanId?: number;
+  doubanScore?: number;
+  region?: string;
+  language?: string;
+  summary?: string;
   actors?: string[];
   directors?: string[];
+}
+
+/** 去掉 CMS 富文本里的 HTML 标签，用作简介 */
+function stripHtml(v: unknown): string | undefined {
+  const s = String(v ?? '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .trim();
+  return s || undefined;
 }
 
 export interface SyncOptions {
@@ -45,6 +59,10 @@ export interface SyncOptions {
   pageDelayMs?: number;
   /** 只同步这些源 */
   sources?: string[];
+  /** 全量同步结束后自动充实 tv/movie 档案的豆瓣/TMDB 元数据（任务 7），默认开启 */
+  autoEnrich?: boolean;
+  /** 自动充实的档案上限，默认 200 */
+  autoEnrichLimit?: number;
 }
 
 export interface SyncProgressEntry {
@@ -97,6 +115,10 @@ function parseList(data: any, fallbackPage: number): { items: ListItem[]; meta: 
       typeName: String(r.type_name ?? ''),
       remarks: String(r.vod_remarks ?? r.remarks ?? ''),
       doubanId: Number(r.vod_douban_id ?? r.douban_id ?? 0) || undefined,
+      doubanScore: Number(r.vod_douban_score ?? r.douban_score ?? 0) || undefined,
+      region: String(r.vod_area ?? '').trim() || undefined,
+      language: String(r.vod_lang ?? '').trim() || undefined,
+      summary: stripHtml(r.vod_content ?? r.vod_blurb),
       actors: splitPersonList(r.vod_actor),
       directors: splitPersonList(r.vod_director)
     }))
@@ -141,6 +163,10 @@ function candidateFromItem(apiKey: string, it: ListItem): IngestCandidate {
     remarks: it.remarks,
     poster: it.poster,
     doubanId: it.doubanId,
+    doubanScore: it.doubanScore,
+    region: it.region,
+    language: it.language,
+    summary: it.summary,
     actors: it.actors,
     directors: it.directors
   };
@@ -394,6 +420,34 @@ export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): P
               failedRounds.set(site.key, 0);
             }
           }
+        }
+      }
+      // 任务 7：全量同步结束后，自动为 tv/movie 档案同步豆瓣/TMDB 元数据（其它品类跳过）。
+      // 分批小步执行，失败不影响同步结果本身。
+      if (!c.stopRequested && opts.autoEnrich !== false) {
+        try {
+          const { matchProfilesMissingDouban } = await import('./douban-match');
+          const { enrichProfiles } = await import('./enrich');
+          // 先为没有豆瓣 ID 的 tv/movie 档案做搜索相似度匹配（任务 7 的匹配算法），
+          // 再按 豆瓣 > TMDB 优先级批量充实。
+          let remaining = Math.max(0, opts.autoEnrichLimit ?? 200);
+          while (remaining > 0 && !c.stopRequested) {
+            const step = Math.min(20, remaining);
+            const m = await matchProfilesMissingDouban({ limit: step });
+            if (m.scanned === 0) break;
+            remaining -= m.scanned;
+          }
+          remaining = Math.max(0, opts.autoEnrichLimit ?? 200);
+          while (remaining > 0 && !c.stopRequested) {
+            const r = await enrichProfiles({
+              limit: Math.min(50, remaining),
+              onlyMissingPoster: false
+            });
+            remaining -= r.scanned;
+            if (r.scanned === 0) break;
+          }
+        } catch (err) {
+          console.warn('[catalog] 自动元数据充实失败:', (err as Error)?.message ?? err);
         }
       }
     } catch (err) {

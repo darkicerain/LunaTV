@@ -17,12 +17,10 @@ import {
 
 import PageLayout from '@/components/PageLayout';
 import SearchSuggestions from '@/components/SearchSuggestions';
-import VideoCard from '@/components/VideoCard';
 import NetDiskSearchResults from '@/components/NetDiskSearchResults';
 import YouTubeVideoCard from '@/components/YouTubeVideoCard';
 import BilibiliVideoCard from '@/components/BilibiliVideoCard';
 import BilibiliUpuserCard from '@/components/BilibiliUpuserCard';
-import TMDBFilterPanel, { TMDBFilterState } from '@/components/TMDBFilterPanel';
 import AcgSearch from '@/components/AcgSearch';
 import CatalogSearchPanel from './CatalogSearchPanel';
 
@@ -87,7 +85,7 @@ function SearchPageClient() {
   const [showSuggestions, setShowSuggestions] = useState(false);
 
   // 网盘搜索相关状态
-  const [searchType, setSearchType] = useState<'catalog' | 'netdisk' | 'youtube' | 'bilibili' | 'tmdb-actor'>('catalog');
+  const [searchType, setSearchType] = useState<'catalog' | 'netdisk' | 'youtube' | 'bilibili'>('catalog');
   const [netdiskResourceType, setNetdiskResourceType] = useState<'netdisk' | 'acg'>('netdisk'); // 网盘资源类型：普通网盘或动漫磁力
   const [netdiskResults, setNetdiskResults] = useState<{ [key: string]: any[] } | null>(null);
   const [netdiskLoading, setNetdiskLoading] = useState(false);
@@ -151,33 +149,6 @@ function SearchPageClient() {
   } = useQuery(
     bilibiliPopularOptions(searchType === 'bilibili' && bilibiliMode === 'popular')
   );
-
-  // TMDB演员搜索相关状态
-  const [tmdbActorResults, setTmdbActorResults] = useState<any[] | null>(null);
-  const [tmdbActorLoading, setTmdbActorLoading] = useState(false);
-  const [tmdbActorError, setTmdbActorError] = useState<string | null>(null);
-  const [tmdbActorType, setTmdbActorType] = useState<'movie' | 'tv'>('movie');
-
-  // TMDB筛选状态
-  const [tmdbFilterState, setTmdbFilterState] = useState<TMDBFilterState>({
-    startYear: undefined,
-    endYear: undefined,
-    minRating: undefined,
-    maxRating: undefined,
-    minPopularity: undefined,
-    maxPopularity: undefined,
-    minVoteCount: undefined,
-    minEpisodeCount: undefined,
-    genreIds: [],
-    languages: [],
-    onlyRated: false,
-    sortBy: 'popularity',
-    sortOrder: 'desc',
-    limit: undefined // 移除默认限制，显示所有结果
-  });
-
-  // TMDB筛选面板显示状态
-  const [tmdbFilterVisible, setTmdbFilterVisible] = useState(false);
 
   // ─── TanStack Query 驱动搜索 ────────────────────────────────────────────────
   const trimmedQuery = useMemo(() => (searchParams.get('q') || '').trim(), [searchParams]);
@@ -258,9 +229,9 @@ function SearchPageClient() {
     };
   }, []);
 
-  // 监听搜索类型变化，如果切换到网盘/YouTube/Bilibili/TMDB演员搜索且有搜索词，立即搜索
+  // 监听搜索类型变化，如果切换到网盘/YouTube/Bilibili搜索且有搜索词，立即搜索
   useEffect(() => {
-    if ((searchType === 'netdisk' || searchType === 'youtube' || searchType === 'bilibili' || searchType === 'tmdb-actor') && showResults) {
+    if ((searchType === 'netdisk' || searchType === 'youtube' || searchType === 'bilibili') && showResults) {
       const currentQuery = searchQuery.trim() || searchParams.get('q');
       if (currentQuery) {
         if (searchType === 'netdisk' && netdiskResourceType === 'netdisk') {
@@ -272,8 +243,6 @@ function SearchPageClient() {
           handleYouTubeSearch(currentQuery);
         } else if (searchType === 'bilibili') {
           handleBilibiliSearch(currentQuery);
-        } else if (searchType === 'tmdb-actor') {
-          handleTmdbActorSearch(currentQuery, tmdbActorType, tmdbFilterState);
         }
       }
     }
@@ -464,60 +433,6 @@ function SearchPageClient() {
     }
   };
 
-  // TMDB演员搜索函数
-  const handleTmdbActorSearch = async (query: string, type = tmdbActorType, filterState = tmdbFilterState) => {
-    if (!query.trim()) return;
-
-    console.log(`🚀 [前端TMDB] 开始搜索: ${query}, type=${type}`);
-
-    setTmdbActorLoading(true);
-    setTmdbActorError(null);
-    setTmdbActorResults(null);
-
-    try {
-      // 构建筛选参数
-      const params = new URLSearchParams({
-        actor: query.trim(),
-        type: type
-      });
-
-      // 只有设置了limit且大于0时才添加limit参数
-      if (filterState.limit && filterState.limit > 0) {
-        params.append('limit', filterState.limit.toString());
-      }
-
-      // 添加筛选参数
-      if (filterState.startYear) params.append('startYear', filterState.startYear.toString());
-      if (filterState.endYear) params.append('endYear', filterState.endYear.toString());
-      if (filterState.minRating) params.append('minRating', filterState.minRating.toString());
-      if (filterState.maxRating) params.append('maxRating', filterState.maxRating.toString());
-      if (filterState.minPopularity) params.append('minPopularity', filterState.minPopularity.toString());
-      if (filterState.maxPopularity) params.append('maxPopularity', filterState.maxPopularity.toString());
-      if (filterState.minVoteCount) params.append('minVoteCount', filterState.minVoteCount.toString());
-      if (filterState.minEpisodeCount) params.append('minEpisodeCount', filterState.minEpisodeCount.toString());
-      if (filterState.genreIds && filterState.genreIds.length > 0) params.append('genreIds', filterState.genreIds.join(','));
-      if (filterState.languages && filterState.languages.length > 0) params.append('languages', filterState.languages.join(','));
-      if (filterState.onlyRated) params.append('onlyRated', 'true');
-      if (filterState.sortBy) params.append('sortBy', filterState.sortBy);
-      if (filterState.sortOrder) params.append('sortOrder', filterState.sortOrder);
-
-      // 调用TMDB API端点
-      const response = await fetch(`/api/tmdb/actor?${params.toString()}`);
-      const data = await response.json();
-
-      if (response.ok && data.code === 200) {
-        setTmdbActorResults(data.list || []);
-      } else {
-        setTmdbActorError(data.error || data.message || '搜索演员失败');
-      }
-    } catch (error: any) {
-      console.error('TMDB演员搜索请求失败:', error);
-      setTmdbActorError('搜索演员失败，请稍后重试');
-    } finally {
-      setTmdbActorLoading(false);
-    }
-  };
-
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = searchQuery.trim().replace(/\s+/g, ' ');
@@ -549,10 +464,6 @@ function SearchPageClient() {
         router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
         handleBilibiliSearch(trimmed);
       }
-    } else if (searchType === 'tmdb-actor') {
-      // TMDB演员搜索
-      router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
-      handleTmdbActorSearch(trimmed, tmdbActorType, tmdbFilterState);
     } else {
       // 影视资源（本地目录）：面板由 URL query 驱动
       router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
@@ -598,14 +509,12 @@ function SearchPageClient() {
                   type='button'
                   onClick={() => {
                     setSearchType('catalog');
-                    // 切换到影视资源时，清除网盘/YouTube/TMDB演员搜索状态
+                    // 切换到影视资源时，清除网盘/YouTube搜索状态
                     setNetdiskResults(null);
                     setNetdiskError(null);
                     setNetdiskTotal(0);
                     setYoutubeResults(null);
                     setYoutubeError(null);
-                    setTmdbActorResults(null);
-                    setTmdbActorError(null);
                     const currentQuery = searchQuery.trim() || searchParams?.get('q');
                     if (currentQuery && showResults) {
                       router.push(`/browse?q=${encodeURIComponent(currentQuery)}`);
@@ -628,8 +537,6 @@ function SearchPageClient() {
                     setNetdiskResults(null);
                     setYoutubeResults(null);
                     setYoutubeError(null);
-                    setTmdbActorResults(null);
-                    setTmdbActorError(null);
                     // 如果当前有搜索词，立即触发网盘搜索
                     const currentQuery = searchQuery.trim() || searchParams?.get('q');
                     if (currentQuery && showResults) {
@@ -657,8 +564,6 @@ function SearchPageClient() {
                     setNetdiskResults(null);
                     setNetdiskError(null);
                     setNetdiskTotal(0);
-                    setTmdbActorResults(null);
-                    setTmdbActorError(null);
                     // 如果是热门推荐模式，加载地区列表
                     if (youtubeMode === 'popular') {
                       if (youtubeRegions.length === 0) {
@@ -693,8 +598,6 @@ function SearchPageClient() {
                     setNetdiskTotal(0);
                     setYoutubeResults(null);
                     setYoutubeError(null);
-                    setTmdbActorResults(null);
-                    setTmdbActorError(null);
                     // 如果是搜索模式且当前有搜索词，立即触发Bilibili搜索
                     if (bilibiliMode === 'search') {
                       const currentQuery = searchQuery.trim() || searchParams?.get('q');
@@ -710,32 +613,6 @@ function SearchPageClient() {
                   }`}
                 >
                   📺 Bilibili
-                </button>
-                <button
-                  type='button'
-                  onClick={() => {
-                    setSearchType('tmdb-actor');
-                    // 清除之前的搜索状态
-                    setTmdbActorError(null);
-                    setTmdbActorResults(null);
-                    setNetdiskResults(null);
-                    setNetdiskError(null);
-                    setNetdiskTotal(0);
-                    setYoutubeResults(null);
-                    setYoutubeError(null);
-                    // 如果当前有搜索词，立即触发TMDB演员搜索
-                    const currentQuery = searchQuery.trim() || searchParams?.get('q');
-                    if (currentQuery && showResults) {
-                      handleTmdbActorSearch(currentQuery, tmdbActorType, tmdbFilterState);
-                    }
-                  }}
-                  className={`flex-shrink-0 px-4 sm:px-6 py-3 text-sm sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap min-w-[110px] sm:min-w-0 ${
-                    searchType === 'tmdb-actor'
-                      ? 'bg-gradient-to-br from-purple-400 via-purple-500 to-violet-600 text-white shadow-lg shadow-purple-500/50 scale-105 ring-2 ring-purple-400/60 dark:ring-purple-500/80'
-                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:scale-105 hover:shadow-lg active:scale-100'
-                  }`}
-                >
-                  🎬 TMDB演员
                 </button>
               </div>
             </div>
@@ -753,7 +630,7 @@ function SearchPageClient() {
                 value={searchQuery}
                 onChange={handleInputChange}
                 onFocus={handleInputFocus}
-                placeholder={searchType === 'catalog' ? '🎬 搜索电影、电视剧...' : searchType === 'netdisk' ? '💾 搜索网盘资源...' : searchType === 'youtube' ? '📺 搜索YouTube视频...' : searchType === 'bilibili' ? '📺 搜索Bilibili视频...' : '🎭 搜索演员姓名...'}
+                placeholder={searchType === 'catalog' ? '🎬 搜索电影、电视剧...' : searchType === 'netdisk' ? '💾 搜索网盘资源...' : searchType === 'youtube' ? '📺 搜索YouTube视频...' : '📺 搜索Bilibili视频...'}
                 autoComplete="off"
                 className='w-full h-14 rounded-xl bg-white/90 py-4 pl-12 pr-14 text-sm text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-green-400 focus:bg-white border-2 border-gray-200/80 shadow-lg hover:shadow-xl focus:shadow-2xl focus:border-green-400 transition-all duration-300 dark:bg-gray-800/90 dark:text-gray-300 dark:placeholder-gray-500 dark:focus:bg-gray-800 dark:border-gray-700 dark:focus:border-green-500 backdrop-blur-sm'
               />
@@ -882,104 +759,6 @@ function SearchPageClient() {
                       onError={(error) => setAcgError(error)}
                     />
                   )}
-                </>
-              ) : searchType === 'tmdb-actor' ? (
-                /* TMDB演员搜索结果 */
-                <>
-                  <div className='mb-4'>
-                    <h2 className='text-xl font-bold text-gray-800 dark:text-gray-200'>
-                      TMDB演员搜索结果
-                      {tmdbActorLoading && (
-                        <span className='ml-2 inline-block align-middle'>
-                          <span className='inline-block h-3 w-3 border-2 border-gray-300 border-t-blue-500 rounded-full animate-spin'></span>
-                        </span>
-                      )}
-                    </h2>
-
-                    {/* 电影/电视剧类型选择器 */}
-                    <div className='mt-3 flex items-center gap-2'>
-                      <span className='text-sm text-gray-600 dark:text-gray-400'>类型：</span>
-                      <div className='flex gap-2'>
-                        {[
-                          { key: 'movie', label: '电影' },
-                          { key: 'tv', label: '电视剧' }
-                        ].map((type) => (
-                          <button
-                            key={type.key}
-                            onClick={() => {
-                              setTmdbActorType(type.key as 'movie' | 'tv');
-                              const currentQuery = searchQuery.trim() || searchParams?.get('q');
-                              if (currentQuery) {
-                                handleTmdbActorSearch(currentQuery, type.key as 'movie' | 'tv', tmdbFilterState);
-                              }
-                            }}
-                            className={`px-3 py-1 text-sm rounded-full border transition-colors ${
-                              tmdbActorType === type.key
-                                ? 'bg-blue-500 text-white border-blue-500'
-                                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
-                            }`}
-                            disabled={tmdbActorLoading}
-                          >
-                            {type.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* TMDB筛选面板 */}
-                    <div className='mt-4'>
-                      <TMDBFilterPanel
-                        contentType={tmdbActorType}
-                        filters={tmdbFilterState}
-                        onFiltersChange={(newFilterState) => {
-                          setTmdbFilterState(newFilterState);
-                          const currentQuery = searchQuery.trim() || searchParams?.get('q');
-                          if (currentQuery) {
-                            handleTmdbActorSearch(currentQuery, tmdbActorType, newFilterState);
-                          }
-                        }}
-                        isVisible={tmdbFilterVisible}
-                        onToggleVisible={() => setTmdbFilterVisible(!tmdbFilterVisible)}
-                        resultCount={tmdbActorResults?.length || 0}
-                      />
-                    </div>
-                  </div>
-
-                  {tmdbActorError ? (
-                    <div className='text-center py-8'>
-                      <div className='text-red-500 mb-2'>{tmdbActorError}</div>
-                      <button
-                        onClick={() => {
-                          const currentQuery = searchQuery.trim() || searchParams?.get('q');
-                          if (currentQuery) {
-                            handleTmdbActorSearch(currentQuery, tmdbActorType, tmdbFilterState);
-                          }
-                        }}
-                        className='px-4 py-2 bg-red-100 hover:bg-red-200 text-red-700 rounded-lg transition-colors'
-                      >
-                        重试
-                      </button>
-                    </div>
-                  ) : tmdbActorResults && tmdbActorResults.length > 0 ? (
-                    <div className='grid grid-cols-3 gap-x-2 gap-y-14 sm:gap-y-20 px-0 sm:px-2 sm:grid-cols-[repeat(auto-fill,_minmax(11rem,_1fr))] sm:gap-x-8'>
-                      {tmdbActorResults.map((item, index) => (
-                        <div key={item.id || index} className='w-full'>
-                          <VideoCard
-                            title={item.title}
-                            poster={item.poster}
-                            year={item.year}
-                            rate={item.rate}
-                            from='douban'
-                            type={tmdbActorType}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  ) : !tmdbActorLoading ? (
-                    <div className='text-center text-gray-500 py-8 dark:text-gray-400'>
-                      未找到相关演员作品
-                    </div>
-                  ) : null}
                 </>
               ) : searchType === 'youtube' ? (
                 /* YouTube搜索结果 */

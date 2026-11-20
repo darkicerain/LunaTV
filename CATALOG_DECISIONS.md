@@ -285,3 +285,20 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | C2 | 首页成人模块默认排序 | 目录 kind=adult 按更新时间/入库顺序（search 接口现状） | 按播放热度排序（需要 join 播放记录，跨用户聚合） |
 | C3 | /adult 页是否需要分类标签行（仿短剧的二级分类标签） | ✅已实施（用户选"需要"）：新增 `store.listKindTypeNames(kind)`（按 type_name GROUP BY 计数，LIMIT 50）+ `/api/catalog/categories?kind=` 接口（免登录）；`/api/catalog/search` 与 ProfileFilterQuery 支持 `type_name` 精确过滤；/adult 页顶部仿短剧页加分类标签行（含"全部"与计数，选中后按 type_name 筛选） | — |
 | C4 | 旧配置中的 is_adult/type 字段清理 | ✅已实施（用户选"完全删除"）：`SourceConfig.is_adult/type` 字段从类型定义彻底删除；后台源列表/导出 JSON 不再包含或派生这两个字段；`sourceHasKind` 删除旧字段兜底，只按 categories 分类映射判定（未配置 categories 的旧源不再具备 adult/short 能力）；订阅同步不再写入 `type:'vod'` | — |
+
+## 17. 元数据字段扩展、评分与 tv/movie 自动同步（用户需求 8 项）
+
+需求：(1) profiles 缺地区/语言/简介/remarks，默认数据（如 poster）不是来自豆瓣；(2) external_ids 需要 tmdbid 与评分字段并同步评分；(3) 搜索列表/成人列表去掉源展示，改展示分类、更新日期、豆瓣/TMDB 评分、remarks；(4) 去掉搜索页 TMDB演员 Tab；(5) members 补齐 1 的字段；(6) 判重评分加入新增字段（评分）；(7) tv/movie 自动同步豆瓣/TMDB 信息，其它类型跳过，并针对已有字段开发新的匹配算法；(8) 清空数据重跑同步（10+ 新源）并自动测试前台。
+
+| # | 决定 | 理由 / 成本 |
+|---|---|---|
+| D1 | schema_version=2 幂等 ALTER：`catalog_profiles` 加 region/language/summary/remarks + douban_score/douban_votes/tmdb_score/tmdb_votes；`catalog_members` 加 region/language/summary；`catalog_external_ids` 加 rating/vote_count；新增 `idx_cp_browse` 检索索引 | 地区/语言/简介/remarks 属于展示元数据；评分按来源独立列（豆瓣分与 TMDB 分并列展示，不做加权合成） |
+| D2 | 取信优先级不变：region/language/summary 走同一 `meta_rank` 仲裁（豆瓣>TMDB>CMS）；评分列不参与仲裁，各来源独立 COALESCE 写入；remarks 随最新采集数据覆盖（更新状态是时效信息） | 与 §4.6/§13 体系一致；`applyEnrichedMeta` 按 metaSource 写对应 douban_/tmdb_ 列 |
+| D3 | CMS 映射：parseList/candidateFromItem 补 vod_area→region、vod_lang→language、vod_content(去 HTML)→summary、vod_douban_score→candidate.doubanScore；已有档案只补空（COALESCE），不覆盖外部来源值 | 苹果cms 标准字段名实测（lzizy1 等）；避免 CMS 低质简介覆盖豆瓣/TMDB |
+| D4 | external_ids.rating/vote_count 在 enrich 时写回（豆瓣 rating.value/count、TMDB vote_average/vote_count）；TMDB /external_ids 回传的 douban_id/imdb_id 自动补入外部 ID（不抢占其它档案已绑定的 ID） | 用户："此表添加评分字段，并同步评分"。tmdbid 实际早已入库（ingest 时写入），只是无评分 |
+| D5 | 判重打分新增评分接近度信号：双方 douban_score 同时存在且差<=0.5 记 +0.05（evidence=`score~`），差>=3 记 -0.05；阈值 AUTO_MERGE_SCORE=0.88 不变 | 豆瓣分是弱独立证据，权重设计为只在临界区起作用，不会单独促成合并 |
+| D6 | 豆瓣搜索匹配算法新增品类校验：suggest 回传 type(movie/tv) 与档案 kind 一致 +0.05、明确不一致 -0.05（阈值 DOUBAN_MATCH_SCORE=0.85 不变） | 任务 7 "针对已有字段开发新的匹配算法"：同名电影/剧集误匹配是当前主要误并来源 |
+| D7 | `enrichProfiles`/`matchProfilesMissingDouban` 增加 kinds 参数（默认 ['tv','movie']），其它品类 skipped；`startFullSync` 全量完成后自动分批执行 豆瓣匹配(每批20)→批量充实(每批50)，默认上限 200 档案，`autoEnrich:false` 可关 | 用户："针对 tv 和 movie 类型的，自动同步豆瓣,tmdb的信息到本地，其他类型跳过"。短剧/成人无外部元数据可查 |
+| D8 | 前台展示：catalogHitsToSearchResults 透传 catalog_meta{doubanScore,tmdbScore,updatedAt,region}；新增 `CatalogCardMeta` 组件渲染 分类 · 更新日期 · 豆瓣分 · TMDB分 + remarks 行；CatalogSearchPanel 与 /adult 网格的 VideoCard 不再传 source_name（去掉"ok/lz"源徽标） | 用户任务 3。卡片本体不改（VideoCard 被多页共用），在卡片下方追加 meta 行，风险最小 |
+| D9 | /browse 移除 TMDB演员 Tab（按钮、结果分支、tmdbActor* 状态与 TMDBFilterPanel 引用整体删除；searchType 联合类型去 'tmdb-actor'） | 用户任务 4。TMDB 人物检索依赖外部接口，与"只走本地"方向不符 |
+

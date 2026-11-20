@@ -1,4 +1,4 @@
-/* eslint-disable no-console */
+ 
 'use client';
 
 /**
@@ -11,10 +11,12 @@
 import { Filter, Search } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import type { SearchResult } from '@/lib/types';
+
+import CatalogCardMeta from '@/components/CatalogCardMeta';
 import PageLayout from '@/components/PageLayout';
 import VideoCard from '@/components/VideoCard';
 import VirtualGrid from '@/components/VirtualGrid';
-import type { SearchResult } from '@/lib/types';
 
 const PAGE_SIZE = 24;
 
@@ -216,20 +218,24 @@ export default function AdultChannelPage() {
           endReachedThreshold={3}
           restoreKey={`adult:${selectedCategory}:${searchQuery.trim()}`}
           renderItem={(item, index) => (
-            <VideoCard
-              id={item.first.id}
-              title={item.first.title}
-              poster={item.first.poster}
-              year={item.first.year}
-              episodes={0}
-              source={item.first.source}
-              source_name={item.first.source_name}
-              remarks={item.first.remarks || undefined}
-              douban_id={item.first.douban_id}
-              from="search"
-              type="tv"
-              priority={index < 30}
-            />
+            <div>
+              <VideoCard
+                id={item.first.id}
+                title={item.first.title}
+                poster={item.first.poster}
+                year={item.first.year}
+                episodes={0}
+                source={item.first.source}
+                source_name={undefined}
+                remarks={item.first.remarks || undefined}
+                douban_id={item.first.douban_id}
+                from="search"
+                type="tv"
+                priority={index < 30}
+              />
+              {/* 任务 3：不展示视频源，改展示分类/更新日期/双评分/remarks */}
+              <CatalogCardMeta item={item.first} />
+            </div>
           )}
         />
 
