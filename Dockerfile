@@ -35,6 +35,9 @@ ENV DOCKER_BUILD=true
 RUN pnpm run build
 
 # ---- 第 3 阶段：生成运行时镜像 ----
+# 本文件用于 CI（.github/workflows/docker-image.yml）：容器内安装依赖并编译，产物与宿主机体系结构无关。
+# 本地想「用已编译好的产物、不在容器里编译」，用同目录的 Dockerfile.prebuilt：
+#   pnpm build && docker build -f Dockerfile.prebuilt -t lunatv:local .
 FROM node:22-alpine AS runner
 
 # 安装 CA 证书以支持 HTTPS 请求

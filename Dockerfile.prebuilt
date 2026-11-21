@@ -1,0 +1,67 @@
+# 「本地编译 + 容器只运行」：不在容器里跑 next build（编译最慢的一步放到宿主机）。
+#
+# 用法：
+#   pnpm build
+#   docker build -f Dockerfile.prebuilt -t lunatv:local .
+#   docker run -d -p 3000:3000 --env-file .env -v %cd%/data:/app/data lunatv:local
+# 一条命令：pnpm docker:prebuilt
+#
+# 与 Dockerfile 的分工：
+#   - Dockerfile：容器内装依赖 + 容器内编译，产物与宿主机平台无关；CI 用它交叉构建 amd64/arm64。
+#   - Dockerfile.prebuilt：复用宿主机 next build 的 .next/standalone 产物，跳过容器内编译。
+#     依赖仍在容器内安装（node_modules 与平台绑定：Windows 上是 win32 的 sharp 等原生包，
+#     放进 Linux 镜像无法加载），但依赖层有缓存，只有 package.json / pnpm-lock.yaml 变化才重装。
+#
+# 注意：应用产物与宿主机 CPU 架构绑定（Windows x64 上编译的产物只适用于 linux/amd64 镜像）。
+# 需要 arm64 时在 arm64 机器上编译，或改用 Dockerfile。
+
+# ---- 第 1 阶段：安装生产依赖（缓存层，仅依赖清单变化时重装） ----
+FROM node:22-alpine AS deps
+RUN corepack enable && corepack prepare pnpm@latest --activate
+WORKDIR /app
+COPY package.json pnpm-lock.yaml ./
+# 只装生产依赖：原生包（如 sharp）按 linux 平台取对应的预编译二进制。
+# --ignore-scripts 是必需的：根 package.json 的 prepare 钩子是 `husky install`，
+# husky 属于开发依赖，--prod 安装下不存在，会让安装直接失败（ELIFECYCLE）。
+# 生产依赖里没有需要编译的原生模块，跳过生命周期脚本不影响运行时。
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts
+
+# ---- 第 2 阶段：运行时镜像 ----
+FROM node:22-alpine AS runner
+
+# 安装 CA 证书以支持 HTTPS 请求
+RUN apk add --no-cache ca-certificates \
+    && rm -rf /var/cache/apk/* \
+    && rm -rf /tmp/*
+
+# 创建非 root 用户
+RUN addgroup -g 1001 -S nodejs && adduser -u 1001 -S nextjs -G nodejs
+
+WORKDIR /app
+
+# 创建视频缓存目录和数据目录并设置权限
+RUN mkdir -p /app/video-cache /app/data && chown -R nextjs:nodejs /app/video-cache /app/data
+
+ENV NODE_ENV=production
+ENV HOSTNAME=0.0.0.0
+ENV PORT=3000
+ENV DOCKER_BUILD=true
+
+# 依赖来自 deps 阶段（linux 平台，pnpm 软链布局自洽）
+COPY --from=deps --chown=nextjs:nodejs /app/node_modules ./node_modules
+# 应用产物直接取宿主机编译结果（.dockerignore 已排除其中的 node_modules / data / .env）
+COPY --chown=nextjs:nodejs .next/standalone ./
+# 静态资源与前端公共资源
+COPY --chown=nextjs:nodejs .next/static ./.next/static
+COPY --chown=nextjs:nodejs public ./public
+# start.js 启动时会调用 scripts/generate-manifest.js
+COPY --chown=nextjs:nodejs scripts ./scripts
+COPY --chown=nextjs:nodejs start.js ./start.js
+
+# 切换到非特权用户
+USER nextjs
+
+EXPOSE 3000
+
+# 使用自定义启动脚本，先预加载配置再启动服务器
+CMD ["node", "start.js"]

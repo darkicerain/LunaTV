@@ -30,6 +30,34 @@
 
 本项目**仅支持 Docker 或其他基于 Docker 的平台**部署（如 Dockge、Portainer、Komodo 等）。
 
+预构建镜像：`ghcr.io/szemeng76/lunatv:latest`（日常使用直接拉取镜像即可，无需自行构建）。
+
+#### 自行构建镜像（两种方式）
+
+| 方式 | 命令 | 说明 |
+| --- | --- | --- |
+| 容器内构建（默认，推荐） | `docker build -t lunatv .` | 使用 `Dockerfile`：依赖与 `next build` 都在容器内完成，产物与宿主机平台无关，可交叉构建 `linux/amd64` / `linux/arm64`。CI 用它 |
+| 本地编译 + 容器只运行 | `pnpm build && pnpm docker:prebuilt` | 使用 `Dockerfile.prebuilt`：复用宿主机 `next build` 的 `.next/standalone` 产物，跳过容器内编译（最慢的一步）。依赖仍在容器内安装（`node_modules` 与平台绑定，Windows 上的 win32 原生包在 Linux 镜像里无法加载），且依赖层有缓存 |
+
+`Dockerfile.prebuilt` 的注意事项：
+
+- 产物与宿主机 CPU 架构绑定：Windows x64 上编译的产物只能用于 `linux/amd64` 镜像；需要 arm64 时在 arm64 机器上编译，或用默认 `Dockerfile`
+- 不要把宿主机的 `data/` 直接挂载进容器共用同一份 SQLite：跨系统共享 WAL 文件会报 `disk I/O error`，请改用命名卷（`-v luna-data:/app/data`）或在容器内单独挂载空目录
+- 宿主机 `.env` 里的 `METADATA_DB_PATH` / `CATALOG_DB_PATH` 是 Windows 路径，容器内要覆盖为 `/app/data/...`；KV 地址用 `redis://host.docker.internal:6666` 配合 `--add-host=host.docker.internal:host-gateway`
+
+示例：
+
+```bash
+pnpm build
+docker build -f Dockerfile.prebuilt -t lunatv:local .
+docker run -d -p 3000:3000 --env-file .env \
+  -e METADATA_DB_PATH=/app/data/lunatv.db \
+  -e CATALOG_DB_PATH=/app/data/catalog.db \
+  --add-host=host.docker.internal:host-gateway \
+  -v luna-data:/app/data \
+  lunatv:local
+```
+
 ### 📦 推荐部署方案：Kvrocks 存储
 
 Kvrocks 是基于 RocksDB 的持久化 Redis 协议兼容存储，推荐用于生产环境。
