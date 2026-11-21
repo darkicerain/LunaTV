@@ -8,8 +8,6 @@
  * 元数据取信优先级不变：豆瓣 > TMDB > CMS。
  */
 
-import { getConfig } from '@/lib/config';
-
 import { getCatalogStore } from './db';
 import { normalizeTitle } from './normalize';
 import type { CatalogProfile } from './types';
@@ -207,6 +205,8 @@ export async function matchProfilesMissingTmdb(opts: {
   if (!store) {
     return { scanned: 0, matched: 0, noMatch: 0, failed: 0, skipped: 0 };
   }
+  // 动态导入：避免单测直接引用本模块时拉起整个存储层依赖链
+  const { getConfig } = await import('@/lib/config');
   const cfg = await getConfig();
   const apiKey = cfg.SiteConfig?.TMDBApiKey || '';
   if (!apiKey) {
