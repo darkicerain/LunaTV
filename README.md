@@ -22,10 +22,11 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.8.3-3178c6?logo=typescript)
 ![TailwindCSS](https://img.shields.io/badge/TailwindCSS-4.1.18-38bdf8?logo=tailwindcss)
 ![ArtPlayer](https://img.shields.io/badge/ArtPlayer-5.4.0-ff6b6b)
-![HLS.js](https://img.shields.io/badge/HLS.js-1.7.3-ec407a)
+![HLS.js](https://img.shields.io/badge/HLS.js-1.7.4-ec407a)
+![mpegts.js](https://img.shields.io/badge/mpegts.js-1.8.2-8e24aa)
 ![License](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-green)
 ![Docker Ready](https://img.shields.io/badge/Docker-ready-blue?logo=docker)
-![Version](https://img.shields.io/badge/Version-6.6.5-orange)
+![Version](https://img.shields.io/badge/Version-6.7.0-orange)
 
 </div>
 
@@ -33,13 +34,27 @@
 
 ## 📢 项目说明
 
-本项目是在 **MoonTV** 基础上进行的深度二次开发版本，从 **v4.3.1** 版本开始，持续迭代至当前 **v6.6.5**，累计新增 60+ 重大功能模块，400+ 细节优化。所有新增功能详见 [CHANGELOG](CHANGELOG)。
+本项目是在 **MoonTV** 基础上进行的深度二次开发版本，从 **v4.3.1** 版本开始，持续迭代至当前 **v6.7.0**，累计新增 70+ 重大功能模块，450+ 细节优化。所有新增功能详见 [CHANGELOG](CHANGELOG)。
 
 ## ⚠️ 重要声明
 
 本项目仅供学习交流使用，请勿用于商业用途。所有视频内容均来自第三方平台，本项目不存储任何视频文件。使用本项目产生的任何法律责任由使用者自行承担。
 
 ## 💡 核心增强亮点
+
+### 📚 本地影视目录（Catalog）
+
+本站最核心的改动：把「每个视频源各自实时搜索」的模型，改成「先把所有采集源同步成本地目录，再基于本地目录检索/换源/展示」。
+
+- **全量与增量同步**：按视频源分页拉取苹果 CMS 数据入库（`catalog_profiles` 档案 / `catalog_members` 源成员 / `catalog_clusters` 判重簇）；支持一次性全量重跑与按 `ac=list` 分类树增量的定时更新，任务可续跑、可中断、带进度
+- **判重合并 v2**：以标题归一、season、年份、语言、地区等特征聚类，自动合并同一内容的多个源；评分不参与判重；无法确定的进入「待确认队列」，后台可查看判重证据、各源成员原始元数据与播放直链，手动合并或撤销
+- **元数据自动充实**：档案元数据取信优先级 **豆瓣 > TMDB > CMS**；无豆瓣 ID 的档案走豆瓣相似度搜索补 ID，并做 TMDB ID 匹配；对 tv/movie 类型全量同步评分、简介、演员等信息（评分只存 `catalog_external_ids`，查询时关联取回，不在大表冗余）
+- **语言/地区归一化**：普通话 / 国语 / 汉语普通话、大陆 / 中国大陆 等同义值自动归并，提供一次性存量迁移
+- **本地检索取代逐源搜索**：`/api/catalog/search` 以 profile 为主列（一个档案只出一条结果），关键词同时匹配标题、演员/导演（`catalog_people`）、标签（`catalog_tags`）；`/browse` 的「影视资源」Tab 支持分类/年份/地区/语言点击筛选，空条件按热度浏览全库；换源与取播放直链直接读本地索引，不再逐个请求远端 CMS
+- **品类配置化与成人频道**：kind（movie/tv/anime/short/doc/adult）可配置，视频源分类映射支持编辑与有效性检测；新增 `/adult` 频道页与首页「成人热门」模块
+- **后台管理**：独立后台布局（前台组件不再挂载于 `/admin`），「视频目录」页可查看档案、判重证据、待确认队列、分类映射与同步控制；`admin_config` 采用 key/value 多行结构
+- **可观测与可调**：同步、判重、元数据同步、定时任务均可在后台开关与配置 Cron；目录库可独立配置（`CATALOG_DB_*` / `CATALOG_CACHE_*`），未配置时整体优雅降级回旧行为
+- 设计文档见 [CATALOG_DESIGN.md](CATALOG_DESIGN.md)，逐条决策与踩坑记录见 [CATALOG_DECISIONS.md](CATALOG_DECISIONS.md)
 
 ### 🎥 内容生态扩展
 
@@ -66,8 +81,8 @@
 - **播放速率持久化**：记住播放速率设置，跨会话保持
 - **多音轨支持**：Emby 播放自动选择浏览器兼容音轨，支持音轨切换；支持自定义 X-Emby-Authorization 请求头
 - **视频分辨率筛选**：自动推断视频流分辨率并支持按分辨率筛选源
-- **HLS 并发分片预取**：主加载同时预取后续 2-3 个分片，缓冲速度提升 2-4 倍；50MB 缓存上限与失败熔断，保留广告过滤
-- **大分片并发下载**：大于 512KB 的 TS 分片自动切 4 块 Range 并发下载，突破源站单连接限速
+- **直播流播放**：直播由 flv.js 迁移至 mpegts.js，FLV/HLS 直播流更稳定；iOS 17.1+ 启用 `preferManagedMediaSource` 硬解
+- **广告过滤**：URL 关键字检测 + 自定义去广告代码，兼容 hls.js 标准加载
 
 ### 🔔 内容追踪系统
 
@@ -91,6 +106,8 @@
 
 ### 📊 性能与监控
 
+- **首屏与导航提速**：卡片收藏/提醒状态复用整份列表缓存（首页 `/api/favorites` 由 34 次请求降到 2 次）；首页逐块渲染，先到的数据先显示，不再被最慢的数据源整屏阻塞
+- **游客免登录观看**：游客可直接浏览与播放，播放记录/收藏存浏览器本地；登录仅用于跨设备同步
 - **性能监控仪表板**：完整的 API 性能监控系统
 - **流量监控系统**：真实流量监控、域名分解
 - **播放统计增强**：记录用户登入 IP、归属地（城市/省份/国家）、设备类型、浏览器及操作系统，管理员可在统计面板查看
@@ -144,6 +161,11 @@ pnpm dev
 - ⚙️ [配置说明](docs/deployment/CONFIGURATION.md) - 环境变量和功能配置
 - 📱 [移动端使用](docs/mobile/MOBILE.md) - 移动端 APP 和 AndroidTV 使用
 
+### 影视目录（Catalog）
+
+- 📚 [目录系统设计](CATALOG_DESIGN.md) - 数据模型、同步与判重流程、双存储拆分
+- 🧭 [目录设计决策记录](CATALOG_DECISIONS.md) - 逐条决策、取舍与踩坑
+
 ### 功能文档
 
 - 🤖 [AI 功能详解](docs/features/AI_FEATURES.md)
@@ -174,10 +196,12 @@ pnpm dev
 - **前端框架**：Next.js 16.3.6 + React 19.3.0
 - **开发语言**：TypeScript 5.8.3
 - **样式方案**：TailwindCSS 4.1.18
-- **视频播放**：ArtPlayer 5.4.0 + HLS.js 1.7.3
-- **状态管理**：TanStack Query 5.103.1（全面迁移完成，优化数据获取和缓存）
-- **数据库**：Upstash Redis / Kvrocks / SQLite（三种存储后端可选）
-- **部署方案**：Docker / Vercel / Render / 腾讯云 EdgeOne
+- **UI 组件**：MUI 9.5.0（后台）+ 自研前台组件
+- **视频播放**：ArtPlayer 5.4.0 + HLS.js 1.7.4 + mpegts.js 1.8.2
+- **状态管理**：TanStack Query 5.105.1（全面迁移完成，优化数据获取和缓存）
+- **数据存储**：元数据与缓存双存储拆分 —— 元数据存关系数据库（SQLite / PostgreSQL / MySQL，`METADATA_DB_TYPE`），缓存存 KV（Kvrocks / Redis / Upstash，`CACHE_DB_TYPE`）；影视目录库可独立配置（`CATALOG_DB_TYPE` / `CATALOG_CACHE_TYPE`）。不设置 `METADATA_DB_TYPE` 时保持旧的单体模式（`NEXT_PUBLIC_STORAGE_TYPE`）
+- **本地存储**：better-sqlite3（自托管推荐，容器需挂载持久卷）
+- **部署方案**：Docker / Vercel / Render / 腾讯云 EdgeOne（Vercel 等无持久磁盘环境建议 `CATALOG_DB_TYPE=none` 关闭目录功能）
 
 ## 📜 更新日志
 

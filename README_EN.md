@@ -22,10 +22,11 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.8.3-3178c6?logo=typescript)
 ![TailwindCSS](https://img.shields.io/badge/TailwindCSS-4.1.18-38bdf8?logo=tailwindcss)
 ![ArtPlayer](https://img.shields.io/badge/ArtPlayer-5.4.0-ff6b6b)
-![HLS.js](https://img.shields.io/badge/HLS.js-1.7.3-ec407a)
+![HLS.js](https://img.shields.io/badge/HLS.js-1.7.4-ec407a)
+![mpegts.js](https://img.shields.io/badge/mpegts.js-1.8.2-8e24aa)
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Docker Ready](https://img.shields.io/badge/Docker-ready-blue?logo=docker)
-![Version](https://img.shields.io/badge/Version-6.6.5-orange)
+![Version](https://img.shields.io/badge/Version-6.7.0-orange)
 
 </div>
 
@@ -33,13 +34,27 @@
 
 ## 📢 About
 
-This project is a deep fork of **MoonTV**, starting from **v4.3.1** and continuously iterated to the current **v6.6.5**, with 60+ major feature modules and 400+ detail optimizations. See [CHANGELOG](CHANGELOG) for all new features.
+This project is a deep fork of **MoonTV**, starting from **v4.3.1** and continuously iterated to the current **v6.7.0**, with 70+ major feature modules and 450+ detail optimizations. See [CHANGELOG](CHANGELOG) for all new features.
 
 ## ⚠️ Disclaimer
 
 This project is for educational purposes only. Do not use for commercial purposes. All video content comes from third-party platforms. This project does not store any video files. Users are solely responsible for any legal consequences arising from the use of this project.
 
 ## 💡 Key Enhancements
+
+### 📚 Local Catalog System
+
+The single biggest change in this fork: instead of searching every video source live on each request, all sources are synced into a local catalog first, and search / source switching / display all run against that local index.
+
+- **Full & incremental sync**: paged ingestion from every Apple-CMS source into `catalog_profiles` (canonical entries) / `catalog_members` (per-source members) / `catalog_clusters` (dedup clusters); supports one-off full rebuilds and scheduled incremental updates driven by the `ac=list` category tree. Tasks are resumable, interruptible, and report progress
+- **Dedup & merge v2**: clusters entries by normalized title, season, year, language and region, then merges the sources of the same work; ratings are deliberately excluded from the dedup signature. Uncertain cases go to a review queue where the admin can inspect dedup evidence and each source's raw metadata/stream URLs, then merge or revert
+- **Automatic metadata enrichment**: metadata precedence is **Douban > TMDB > CMS**; entries without a Douban ID are matched through Douban similarity search, plus a TMDB ID matching pass; tv/movie entries get ratings, synopses and cast synced in full (ratings live only in `catalog_external_ids` and are joined on read, never denormalized into the big table)
+- **Language/region normalization**: synonyms such as Mandarin / 国语 / 汉语普通话 and 大陆 / 中国大陆 are collapsed to a single value, with a one-off migration for existing data
+- **Local search replaces per-source fan-out**: `/api/catalog/search` is profile-driven (one result per entry), and keywords match titles, actors/directors (`catalog_people`) and tags (`catalog_tags`); the "Media" tab on `/browse` filters by category/year/region/language and browses the whole library by popularity when empty. Source switching and stream URL resolution read the local index instead of calling each remote CMS
+- **Configurable kinds & adult channel**: kinds (movie/tv/anime/short/doc/adult) are configurable and source category mappings can be edited and validated; new `/adult` channel page plus an "Adult highlights" home row
+- **Admin console**: isolated admin layout (front-end components are no longer mounted under `/admin`); the "Catalog" page shows profiles, dedup evidence, the review queue, category mappings and sync controls; `admin_config` now uses a key/value row structure
+- **Tunable & observable**: sync, dedup, metadata sync and cron schedules can all be enabled/configured from the admin UI; the catalog database is configured separately (`CATALOG_DB_*` / `CATALOG_CACHE_*`) and degrades gracefully to legacy behaviour when unset
+- Design doc: [CATALOG_DESIGN.md](CATALOG_DESIGN.md); decision log and pitfalls: [CATALOG_DECISIONS.md](CATALOG_DECISIONS.md)
 
 ### 🎥 Content Ecosystem
 
@@ -66,8 +81,8 @@ This project is for educational purposes only. Do not use for commercial purpose
 - **Persistent Playback Rate**: Remember playback speed settings across sessions
 - **Multi-Audio Track Support**: Auto-select browser-compatible audio tracks for Emby playback with track switching; custom X-Emby-Authorization header support
 - **Video Resolution Filtering**: Auto-infer video stream resolution with resolution-based source filtering
-- **HLS Concurrent Segment Prefetch**: Prefetches the next 2-3 segments alongside the main load for 2-4x faster buffering; 50MB cache cap and failure circuit breaker, ad filtering preserved
-- **Chunked Segment Download**: TS segments over 512KB are split into 4 concurrent Range requests to bypass per-connection speed limits
+- **Live stream playback**: live playback migrated from flv.js to mpegts.js for more stable FLV/HLS live streams; `preferManagedMediaSource` enabled on iOS 17.1+
+- **Ad Filtering**: URL keyword detection plus custom ad-removal code, compatible with hls.js standard loading
 
 ### 🔔 Content Tracking System
 
@@ -91,6 +106,8 @@ This project is for educational purposes only. Do not use for commercial purpose
 
 ### 📊 Performance & Monitoring
 
+- **Faster First Paint & Navigation**: card favorite/reminder states reuse the whole list cache (home page went from 34 `/api/favorites` requests down to 2); the home page renders row by row as data arrives instead of blocking the whole screen on the slowest source
+- **Guest Viewing Without Login**: guests can browse and play; watch history and favorites are kept in the browser. Login is only needed for cross-device sync
 - **Performance Dashboard**: Complete API performance monitoring
 - **Traffic Monitoring**: Real traffic monitoring and domain analysis
 - **Enhanced Watch Statistics**: Records login IP, geolocation (city/region/country), device type, browser and OS per login — visible to admins in the stats dashboard
@@ -144,6 +161,11 @@ pnpm dev
 - ⚙️ [Configuration](docs/deployment/CONFIGURATION.md) - Environment variables and settings
 - 📱 [Mobile Guide](docs/mobile/MOBILE.md) - Mobile APP and AndroidTV usage
 
+### Local Catalog
+
+- 📚 [Catalog Design](CATALOG_DESIGN.md) - data model, sync and dedup flow, storage split
+- 🧭 [Catalog Decision Log](CATALOG_DECISIONS.md) - decisions, trade-offs and pitfalls
+
 ### Feature Documentation
 
 - 🤖 [AI Features](docs/features/AI_FEATURES.md)
@@ -174,10 +196,12 @@ pnpm dev
 - **Frontend**: Next.js 16.3.6 + React 19.3.0
 - **Language**: TypeScript 5.8.3
 - **Styling**: TailwindCSS 4.1.18
-- **Video Player**: ArtPlayer 5.4.0 + HLS.js 1.7.3
-- **State Management**: TanStack Query 5.103.1 (fully migrated, optimized data fetching and caching)
-- **Database**: Upstash Redis / Kvrocks / SQLite (three storage backends available)
-- **Deployment**: Docker / Vercel / Render / Tencent EdgeOne
+- **UI Components**: MUI 9.5.0 (admin) + custom front-end components
+- **Video Player**: ArtPlayer 5.4.0 + HLS.js 1.7.4 + mpegts.js 1.8.2
+- **State Management**: TanStack Query 5.105.1 (fully migrated, optimized data fetching and caching)
+- **Storage**: metadata and cache are split — metadata lives in a relational database (SQLite / PostgreSQL / MySQL, `METADATA_DB_TYPE`), cache lives in a KV store (Kvrocks / Redis / Upstash, `CACHE_DB_TYPE`); the catalog database is configured separately (`CATALOG_DB_TYPE` / `CATALOG_CACHE_TYPE`). When `METADATA_DB_TYPE` is unset the legacy single-store mode (`NEXT_PUBLIC_STORAGE_TYPE`) is kept
+- **Local Storage**: better-sqlite3 (recommended for self-hosting; mount a persistent volume in containers)
+- **Deployment**: Docker / Vercel / Render / Tencent EdgeOne (on Vercel and other diskless environments, set `CATALOG_DB_TYPE=none` to disable the catalog subsystem)
 
 ## 📜 Changelog
 
