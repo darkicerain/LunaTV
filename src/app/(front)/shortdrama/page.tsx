@@ -239,7 +239,7 @@ export default function ShortDramaPage() {
               <div className='flex flex-wrap gap-2.5'>
                 {categories.map((category, index) => (
                   <button
-                    key={category.type_id}
+                    key={`${category.type_id}_${category.type_name}`}
                     onClick={() => setSelectedCategory(category.type_id)}
                     className={`group relative overflow-hidden rounded-xl px-5 py-2.5 text-sm font-medium transition-all duration-300 transform hover:scale-105 ${
                       selectedCategory === category.type_id

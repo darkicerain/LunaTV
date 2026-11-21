@@ -2,7 +2,7 @@
 
 import { Sparkles } from 'lucide-react';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore, useState } from 'react';
 
 import { isAIRecommendFeatureDisabled } from '@/lib/ai-recommend.client';
 
@@ -35,12 +35,13 @@ export default function NavigationShell() {
 
   // AI 推荐功能
   const [showAIRecommendModal, setShowAIRecommendModal] = useState(false);
-  const [aiEnabled, setAiEnabled] = useState<boolean | null>(true);
-
-  useEffect(() => {
-    const disabled = isAIRecommendFeatureDisabled();
-    setAiEnabled(!disabled);
-  }, []);
+  // 挂载检测走 useSyncExternalStore（SSR 返回 false），随后渲染期直接读取运行时配置
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+  const aiEnabled = mounted ? !isAIRecommendFeatureDisabled() : true;
 
   // 独立路由不显示导航栏
   if (isStandalone) {

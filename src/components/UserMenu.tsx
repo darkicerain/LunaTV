@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -61,7 +61,6 @@ export const UserMenu: React.FC = () => {
   const [isWatchingUpdatesOpen, setIsWatchingUpdatesOpen] = useState(false);
   const [isContinueWatchingOpen, setIsContinueWatchingOpen] = useState(false);
   const [isFavoritesOpen, setIsFavoritesOpen] = useState(false);
-  const [authInfo, setAuthInfo] = useState<AuthInfo | null>(null);
   const [storageType, setStorageType] = useState<string>(() => {
     // 🔧 优化：直接从 RUNTIME_CONFIG 读取初始值，避免默认值导致的多次渲染
     if (typeof window !== 'undefined') {
@@ -69,7 +68,14 @@ export const UserMenu: React.FC = () => {
     }
     return 'localstorage';
   });
-  const [mounted, setMounted] = useState(false);
+  // 挂载检测：SSR 返回 false，客户端恒为 true（避免 effect 内 setState）
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
+  // 认证信息：仅在客户端挂载后从 cookie 读取，避免 SSR 与客户端渲染不一致
+  const authInfo = mounted ? getAuthInfoFromBrowserCookie() : null;
   const [dismissedReleases, setDismissedReleases] = useState<Set<string>>(() => {
     // 从localStorage加载已忽略的新上映列表
     if (typeof window !== 'undefined') {
@@ -179,18 +185,6 @@ export const UserMenu: React.FC = () => {
   // 🚀 TanStack Query - 修改密码
   const changePasswordMutation = useChangePasswordMutation();
 
-  // 确保组件已挂载
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  // 获取认证信息
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const auth = getAuthInfoFromBrowserCookie();
-      setAuthInfo(auth);
-    }
-  }, []);
 
   // 🚀 观影室配置和下载配置由 TanStack Query 自动管理
 
@@ -1243,8 +1237,8 @@ export const UserMenu: React.FC = () => {
 
           <User className='w-full h-full relative z-10 group-hover:scale-110 transition-transform duration-300' />
         </button>
-        {/* 统一更新提醒点：版本更新或剧集更新都显示橙色点 */}
-        {((updateStatus === UpdateStatus.HAS_UPDATE) || (hasActualUpdates && totalUpdates > 0)) && (
+        {/* 统一更新提醒点：版本更新或剧集更新都显示橙色点（仅客户端渲染，避免 SSR hydration 不一致） */}
+        {mounted && ((updateStatus === UpdateStatus.HAS_UPDATE) || (hasActualUpdates && totalUpdates > 0)) && (
           <div className='absolute top-[2px] right-[2px] w-2 h-2 bg-yellow-500 rounded-full animate-pulse shadow-lg shadow-yellow-500/50'></div>
         )}
       </div>

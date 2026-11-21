@@ -16,6 +16,7 @@ import artplayerPluginChromecast from '@/lib/artplayer-plugin-chromecast';
 import artplayerPluginLiquidGlass from '@/lib/artplayer-plugin-liquid-glass';
 import artplayerPluginSeekButtons from '@/lib/artplayer-plugin-seek-buttons';
 import { ClientCache } from '@/lib/client-cache';
+import { existingKeysWithEpisodes, selectClusterMembers } from '@/lib/catalog/cluster-supplement';
 import {
   deletePlayRecord,
   generateStorageKey,
@@ -2950,21 +2951,28 @@ function PlayPageClient() {
       const data = await res.json();
       if (!data?.enabled || !data.found) return [];
 
-      const have = new Set(existing.map((s) => `${s.source}|${s.id}`));
-      const members: Array<{ sourceKey: string; vodId: string }> = (data.sources || [])
-        .filter((m: { state?: string }) => !m.state || m.state === 'active')
-        .filter((m: { sourceKey: string; vodId: string }) => !have.has(`${m.sourceKey}|${m.vodId}`))
-        .slice(0, 5);
+      // 只把"有集数"的结果视为已存在：目录快速路径返回的成员 episodes 为空，
+      // 必须逐源取详情补齐，否则换源面板会把它们过滤掉（只剩当前源）。
+      const have = existingKeysWithEpisodes(existing);
+      const members: Array<{ sourceKey: string; vodId: string; episodeCount?: number }> =
+        selectClusterMembers(data.sources || [], have);
 
+      // 并发取各源详情（限并发 4，避免瞬时打爆上游）
       const extra: SearchResult[] = [];
-      for (const m of members) {
-        try {
-          const detail = await fetchSourceDetail(m.sourceKey, m.vodId);
-          if (detail.length > 0 && detail[0]?.episodes?.length) extra.push(detail[0]);
-        } catch {
-          /* 源不可用，跳过 */
+      const queue = [...members];
+      const worker = async () => {
+        for (;;) {
+          const m = queue.shift();
+          if (!m) return;
+          try {
+            const detail = await fetchSourceDetail(m.sourceKey, m.vodId);
+            if (detail.length > 0 && detail[0]?.episodes?.length) extra.push(detail[0]);
+          } catch {
+            /* 源不可用，跳过 */
+          }
         }
-      }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, members.length) }, worker));
       return extra;
     };
     const fetchSourcesData = async (query: string): Promise<SearchResult[]> => {

@@ -331,3 +331,18 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | K3 | 新接口 `/api/catalog/facets?kind=&q=`（免登录 GET）；ProfileFilterQuery 与 /api/catalog/search 增加 region/language 精确过滤；CatalogSearchPanel 增加 typeName/region/language 状态、facet chips 行（分类/年份/地区/语言，各带计数，选中高亮，可点 × 清除） | 与既有 type_name/year 过滤通道复用同一 search 接口；facet 请求只随 kind/query 刷新一次 |
 | K4 | VideoCard 左上角徽章重构为单一纵向堆叠容器 `absolute top-2 left-2 flex flex-col gap-1.5 z-30`：集数徽章→年份徽章→catalogMeta 徽章（分类/更新日期/豆瓣 x.x/TMDB x.x，每项一个同款 `text-[10px] bg-black/70` 徽章）→豆瓣链接。全部普通流布局，不再用 top-[38px] 等绝对偏移 | 修复徽章互相重叠（用户第 3 点）；新增字段纵向排列、样式统一（用户第 4 点）；日期直接显示 `YYYY-MM-DD` 不带"更新"前缀（用户第 5 点）；标题下旧 meta 行删除 |
 | K5 | ShortDramaCard 增加可选 props：`link`（覆盖跳转）、`favoriteSource/favoriteId/favoriteMeta`（收藏记录归属）。首页"成人热门"改为渲染 ShortDramaCard，数据映射：name=title、cover=poster、update_time=catalog_meta.updatedAt、author=type_name、vote_average=doubanScore、link=/play?source&id&title&year&douban_id | 用户："首页成人热门的卡片，使用短剧卡片相同的样式"。默认行为完全不变，短剧页零影响；episode_count:0 不触发集数 fetch |
+
+---
+
+## 20. 换源补充修复、渲染报错清零与 Windows USERNAME 遮蔽（用户需求 5 项）
+
+用户需求：(1) ShortDramaCard 两个 setState-in-effect eslint error 及其他页面渲染报错；(2) 自动化测试并检查报错；(3) 未登录搜索无数据、登录页 404；(4)《光阴之外》只有一个播放源；(5) 后台更新卡死。
+
+| # | 决定 | 理由 / 验证 |
+|---|---|---|
+| L1 | 播放页 mergeCatalogSources 抽为纯函数 `src/lib/catalog/cluster-supplement.ts`（existingKeysWithEpisodes + selectClusterMembers）："有集数"的结果才算已存在；目录 lookup 成员过滤 active、按 episodeCount 降序取 10；串行取详情改并发 4 worker | 根因：/api/search 目录快速路径返回的 episodes 全空，旧逻辑把空结果记为"已存在"，换源面板又过滤空集数→只剩当前源。实测《光阴之外》换源面板 9 源（47-48 集）✓，附 jest 5 例 |
+| L2 | react-hooks/set-state-in-effect 一律改"渲染期派生"：ShortDramaCard 收藏用 `favoriteOverride`（override ?? 服务端状态）+ key 变化时渲染期重置；NavigationShell/CinematicLoadingFallback 挂载检测用 `useSyncExternalStore(subscribe, ()=>true, ()=>false)`；UserMenu 的 mounted/authInfo 均由 mounted 派生（authInfo 只在客户端读 cookie） | eslint error 清零；UserMenu 黄点加 mounted 门控后 hydration 报错消失 |
+| L3 | CinematicLoadingFallback 星星背景改确定性伪随机（sin 哈希），删除 isVisible state，容器用全局 animate-fadeIn | 首页 hydration mismatch 报错（"A tree hydrated but…"）来自 Math.random 的 SSR/客户端不一致 |
+| L4 | 新增 `src/instrumentation.ts`：仅 win32、仅当 .env 声明 USERNAME 时，按 Next.js 优先级(.env.development.local→.env.local→.env.development→.env)纠正被 Windows 系统变量遮蔽的 `process.env.USERNAME`，一次进程只执行一次（LUNATV_USERNAME_RESOLVED 守卫），附 jest 5 例 | Windows 系统自带 `USERNAME=<登录名>`，dotenv 不覆盖已存在 OS 变量 → 登录 role 降级 user → 后台 catalog API 401 → 后台"卡死"。重启后实测 role=owner、/admin/catalog 正常。长期方案仍需部署侧设置环境变量（见 docs/deployment/DEPLOYMENT.md） |
+| L5 | /shortdrama 分类按钮 key 改 `${type_id}_${type_name}` | 多源聚合的分类接口按 `type_id_type_name` 去重（同名分类不同 id 是合法数据），仅用 type_id 触发 React duplicate key 报错 |
+| L6 | 未登录搜索无数据 + /login 404 的根因是 dev server 实例路由损坏（/、/browse 正常但 /login、/api/* 404），重启 dev server 即恢复；不需要代码改动 | 排查经验：大面积 404 先怀疑 dev server 实例，而非路由代码 |

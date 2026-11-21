@@ -65,16 +65,14 @@ function ShortDramaCard({
   const [imageLoaded, setImageLoaded] = useState(() =>
     loadedImageUrls.has(drama.cover)
   ); // 图片加载状态，初始化时检查缓存
-  const [favorited, setFavorited] = useState(false); // 收藏状态
+  // 收藏状态：query 结果为基线，本地操作产生覆盖值（避免 effect 内同步 setState）
+  const [favoriteOverride, setFavoriteOverride] = useState<boolean | null>(null); // 收藏状态覆盖
   const [showMobileActions, setShowMobileActions] = useState(false); // 移动端操作面板
   const [showAIChat, setShowAIChat] = useState(false); // AI问片弹窗
 
-  // AI功能状态：优先使用父组件传递的值，否则自己检测
-  const [aiEnabledLocal, setAiEnabledLocal] = useState(false);
-  const [, setAiCheckCompleteLocal] = useState(false);
-
-  // 实际使用的AI状态（优先父组件prop）
-  const aiEnabled = aiEnabledProp !== undefined ? aiEnabledProp : aiEnabledLocal;
+  // AI功能状态：优先使用父组件传递的值，否则渲染期直接检测
+  // （isAIRecommendFeatureDisabled 只读 window.RUNTIME_CONFIG；AI 入口仅在交互后渲染，无 hydration 风险）
+  const aiEnabled = aiEnabledProp !== undefined ? aiEnabledProp : !isAIRecommendFeatureDisabled();
 
   // 短剧的source固定为shortdrama
   const source = favoriteSource ?? 'shortdrama';
@@ -85,12 +83,15 @@ function ShortDramaCard({
   // 🚀 TanStack Query - 获取收藏状态
   const { data: favoritedStatus } = useIsFavoritedQuery(source, id);
 
-  // 同步 Query 结果到本地 state
-  useEffect(() => {
-    if (favoritedStatus !== undefined) {
-      setFavorited(favoritedStatus);
-    }
-  }, [favoritedStatus]);
+  // 收藏状态派生：query 为基线，本地操作/事件用 override 覆盖（避免 effect 内同步 setState）
+  const favKey = `${source}|${id}`;
+  const [prevFavKey, setPrevFavKey] = useState(favKey);
+  if (prevFavKey !== favKey) {
+    // source/id 变化时重置本地覆盖，回到 query 基线
+    setPrevFavKey(favKey);
+    setFavoriteOverride(null);
+  }
+  const favorited = favoriteOverride ?? favoritedStatus ?? false;
 
   // 监听收藏状态更新事件
   useEffect(() => {
@@ -99,24 +100,12 @@ function ShortDramaCard({
       'favoritesUpdated',
       (newFavorites: Record<string, any>) => {
         const isNowFavorited = !!newFavorites[storageKey];
-        setFavorited(isNowFavorited);
+        setFavoriteOverride(isNowFavorited);
       }
     );
 
     return unsubscribe;
   }, [source, id]);
-
-  // 检查AI功能是否启用 - 只在没有父组件传递时才执行
-  useEffect(() => {
-    // 如果父组件已传递aiEnabled，跳过本地检测
-    if (aiEnabledProp !== undefined) {
-      return;
-    }
-
-    const disabled = isAIRecommendFeatureDisabled();
-    setAiEnabledLocal(!disabled);
-    setAiCheckCompleteLocal(true);
-  }, [aiEnabledProp]);
 
   // 获取真实集数（优先使用备用API）
   useEffect(() => {
@@ -221,7 +210,7 @@ function ShortDramaCard({
         },
         {
           onSuccess: () => {
-            setFavorited(!favorited);
+            setFavoriteOverride(!favorited);
           },
           onError: (err) => {
             console.error('切换收藏状态失败:', err);
@@ -488,7 +477,7 @@ function ShortDramaCard({
               try {
                 if (favorited) {
                   await deleteFavorite(source, id);
-                  setFavorited(false);
+                  setFavoriteOverride(false);
                 } else {
                   await saveFavorite(source, id, {
                     title: drama.name,
@@ -499,7 +488,7 @@ function ShortDramaCard({
                     save_time: Date.now(),
                     search_title: drama.name,
                   });
-                  setFavorited(true);
+                  setFavoriteOverride(true);
                 }
               } catch (err) {
                 console.error('切换收藏状态失败:', err);

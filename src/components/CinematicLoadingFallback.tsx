@@ -27,7 +27,6 @@ const loadingMessages = [
 
 export function CinematicLoadingFallback() {
   const [messageIndex, setMessageIndex] = useState(0);
-  const [isVisible, setIsVisible] = useState(false);
   const [bingWallpaper, setBingWallpaper] = useState<string>('');
 
   // Fetch Bing wallpaper
@@ -47,11 +46,6 @@ export function CinematicLoadingFallback() {
     fetchBingWallpaper();
   }, []);
 
-  // Fade in after mount
-  useEffect(() => {
-    setIsVisible(true);
-  }, []);
-
   // Rotate messages every 2.5 seconds
   useEffect(() => {
     const interval = setInterval(() => {
@@ -65,9 +59,7 @@ export function CinematicLoadingFallback() {
 
   return (
     <div
-      className={`min-h-screen flex items-center justify-center relative overflow-hidden transition-opacity duration-500 bg-gradient-to-b from-gray-900 via-gray-800 to-black ${
-        isVisible ? 'opacity-100' : 'opacity-0'
-      }`}
+      className="min-h-screen flex items-center justify-center relative overflow-hidden bg-gradient-to-b from-gray-900 via-gray-800 to-black animate-fadeIn"
     >
       {/* Bing wallpaper background - fades in when loaded */}
       {bingWallpaper && (
@@ -83,18 +75,25 @@ export function CinematicLoadingFallback() {
 
       {/* Subtle animated background stars */}
       <div className="absolute inset-0 overflow-hidden">
-        {[...Array(8)].map((_, i) => (
-          <div
-            key={i}
-            className="absolute w-1 h-1 bg-white rounded-full animate-twinkle"
-            style={{
-              left: `${Math.random() * 100}%`,
-              top: `${Math.random() * 100}%`,
-              animationDelay: `${Math.random() * 3}s`,
-              animationDuration: `${3 + Math.random() * 2}s`,
-            }}
-          />
-        ))}
+        {[...Array(8)].map((_, i) => {
+          // 使用确定性伪随机，保证 SSR 与客户端渲染一致（避免 hydration 报错）
+          const rand = (n: number) => {
+            const x = Math.sin(i * 127.1 + n * 311.7) * 43758.5453;
+            return x - Math.floor(x);
+          };
+          return (
+            <div
+              key={i}
+              className="absolute w-1 h-1 bg-white rounded-full animate-twinkle"
+              style={{
+                left: `${rand(1) * 100}%`,
+                top: `${rand(2) * 100}%`,
+                animationDelay: `${rand(3) * 3}s`,
+                animationDuration: `${3 + rand(4) * 2}s`,
+              }}
+            />
+          );
+        })}
       </div>
 
       {/* Main content */}
