@@ -107,6 +107,33 @@ CACHE_DB_URL=redis://moontv-kvrocks:6666
 >
 > ⚠️ **Vercel 部署请使用 Upstash**：Vercel Serverless 函数是无状态的，每次请求可能冷启动新实例。TCP 长连接的 Redis 服务（Redis Cloud、Aiven、Northflank 等）在此环境下会遇到连接池失效、冷启动延迟高、连接数耗尽等问题。Upstash 基于 HTTP REST API，天然适配 Serverless 环境，是 Vercel 部署的唯一推荐存储方案。
 
+### Kvrocks 数据隔离（namespace，非默认库）
+
+Kvrocks **不支持 Redis 的多数据库**：`SELECT n` 会返回 `OK` 但没有任何效果（实测 2.17.0，切库后读写仍是同一份数据）。要做数据隔离只能用 **namespace**，它相当于「一个 namespace 一个库」，且每个 namespace 有自己的口令：
+
+1. 在 `kvrocks.conf` 里设置管理员口令并声明 namespace（`requirepass` 是必须的，服务端把它当作管理员 token）：
+
+   ```conf
+   requirepass luna-admin-xxxx
+   namespace.luna luna-cache-xxxx
+   ```
+
+2. 应用侧连接串带 namespace 口令，即可把本项目的全部 KV 数据放进 `luna`，不再落在默认库（`__namespace`）：
+
+   ```dotenv
+   CACHE_DB_URL=redis://:luna-cache-xxxx@127.0.0.1:6666
+   CATALOG_CACHE_URL=redis://:luna-cache-xxxx@127.0.0.1:6666
+   ```
+
+3. 也可不改配置文件、运行期用管理员口令执行 `NAMESPACE ADD luna <token>` + `CONFIG REWRITE` 持久化（配置文件只读挂载时无法 rewrite，会报 `modify namespace requires the server is running with a configuration file`）。
+
+注意事项：
+
+- namespace 的实现是给 key 加前缀（`luna` + 用户 key），因此 `cache:*`、`cat:*`、`video:*` 等前缀语义不变，只是被隔离在不同 namespace 下；旧默认库里的数据**不会自动搬移**，切换后缓存会重新生成。
+- 管理员口令才能执行 `NAMESPACE`、`CONFIG` 等命令；应用用 namespace 口令连接时无法再执行这些管理命令。
+- **cluster 模式下 namespace 无效**（与 Redis DB 一样），本项目用 standalone 实例。
+- 同一个 Kvrocks 实例可服务多个站点：每个站点一个 namespace，互不可见。
+
 ### 可选配置
 
 | 变量                                | 说明                 | 默认值      | 可选值                    |

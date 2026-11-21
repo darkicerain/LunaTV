@@ -425,3 +425,18 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 
 验证：`npx tsc --noEmit` 0 error；`npx jest` 11 suites / 92 tests 全过；改动文件 eslint 0 error（仅既有 warning）。
 浏览器实测：首页 `/api/favorites` 由 34 次降到 2 次；整屏加载遮罩由 ~7s 降到 ~2.2s；/browse 影视资源页输入框只剩页面顶部搜索框（演员/导演/标签/年份输入框全部移除），分类/年份/地区/语言四组点击筛选与 24 个卡片徽章列仍正常，徽章列无「0」；筛选区显示为带边框胶囊 + 独立计数 + 「展开其他 26 项」。
+
+---
+
+## 25. Kvrocks 数据隔离：不用默认库，改用 namespace（用户要求「不要使用默认数据库」）
+
+**先核实结论：Kvrocks 没有 Redis 的多 DB。** 本机 `apache/kvrocks:2.17.0` 实测：`SELECT 3` 回 `+OK` 但不生效（切库后仍能读到同一 key），`INFO keyspace` 只有 `db0`，`DBSIZE` 对默认 namespace 恒为 0（与 §11.4 记录一致）。官方给的隔离手段是 [namespace](https://kvrocks.apache.org/docs/namespace/)：给一组 key 加前缀，并用各自的 token 认证。
+
+| # | 决策 | 依据 / 实现 |
+|---|---|---|
+| Q1 | KV 数据落在名为 `luna` 的 namespace，不再写默认库 | `E:\docker\LunaTV\config\kvrocks.conf` 增加 `requirepass luna-admin-9f3c`（管理员口令，`NAMESPACE`/`CONFIG` 等命令需要它）与 `namespace.luna luna-cache-7a2e`；应用侧连接串统一改成 `redis://:<token>@host:6666`（开发 `.env` 的 `CACHE_DB_URL`/`KVROCKS_URL`/`CATALOG_CACHE_URL`，部署侧 `E:\docker\LunaTV\.env` 同理）。**代码零改动** —— `redis-base.db.ts`、`kvrocks.db.ts`、`redis.db.ts`、`catalog/cache/redis.ts` 都把 URL 直接交给 node-redis `createClient`，`storage-config.ts` 的 `CACHE_DB_URL → KVROCKS_URL/REDIS_URL` 映射照常生效；`cache/redis.ts` 按 URL 相同复用同一客户端，两侧 URL 一起改，复用不受影响 |
+| Q2 | 配置写法优先用配置文件里的 `namespace.<name> <token>`，而不是运行期 `NAMESPACE ADD` | `NAMESPACE ADD` 要求 `requirepass` 非空、非 cluster 模式、且进程是带配置文件启动的；持久化要靠 `CONFIG REWRITE`，而 bind-mount 进容器的配置文件只读，实测 `CONFIG REWRITE` 报 `-ERR rename file encounter error: No such file or directory`。直接写宿主机配置文件最稳 |
+| Q3 | 顺手修掉失效的配置键：`logfile` → `log-dir /var/lib/kvrocks` | 2.17 启动日志警告 `the config 'logfile' at line 12 is not a valid configuration key` |
+| Q4 | 旧默认库数据不搬移，直接忽略 | namespace 的实现是「namespace 名作 key 前缀」，启用它不会删除旧数据（对照实验：无 namespace 写入的 key，换成带 namespace 的配置重启后仍能被管理员连接读到）。项目里的 KV 内容全是可重建缓存（`cache:*`、`calendar:*`、`video:*`、`cat:play:*`），带 TTL，需要时后台清缓存或重跑同步即可 |
+
+验证（起临时容器 + 原生 RESP 探针）：`NAMESPACE GET *` 返回 `luna/luna-cache-7a2e` 与 `__namespace/luna-admin-9f3c`；用 token 认证后 `NAMESPACE CURRENT` = `luna`，默认库里写的 key 在 `luna` 中读不到（`GET` 返回 nil）。重启 `tv-kvrocks` 与重建 `tv-core` 后：`localhost:3000`（dev）与 `localhost:2999`（Docker）首页、`/api/login`、`/api/catalog/search` 均 200，`tv-core` 日志只有 `Kvrocks connected / ready`，无 `NOAUTH`/密码错误；namespace 内 SCAN 到本次新写入的 `cache:*`/`calendar:*`/`video:*`/`cat:play:*`，默认库只剩探针 key。

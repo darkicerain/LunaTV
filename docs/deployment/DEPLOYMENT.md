@@ -104,6 +104,8 @@ volumes:
   video-cache:  # 视频缓存 volume
 ```
 
+> Kvrocks 没有 Redis 的多 DB（`SELECT` 不生效）。若不想让数据落在默认库，可在挂载的 `kvrocks.conf` 里配置 `requirepass` + `namespace.<名称> <token>`，并把 `KVROCKS_URL` 写成 `redis://:<token>@moontv-kvrocks:6666`。详见 [CONFIGURATION.md](./CONFIGURATION.md#kvrocks-数据隔离namespace非默认库)。
+
 ### 🔴 Redis 存储（有数据丢失风险）
 
 Redis 默认配置可能导致数据丢失，需要开启持久化。
