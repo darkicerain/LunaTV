@@ -420,6 +420,10 @@ interface CronConfig {
   enableCatalogIncremental: boolean;
   /** 增量更新的最大小时窗口 */
   catalogIncrementalHours: number;
+  /** 视频目录元数据同步（豆瓣/TMDB ID 匹配与评分充实） */
+  enableCatalogMeta: boolean;
+  /** 每次定时任务处理的档案上限 */
+  catalogMetaLimit: number;
   /** 定时任务触发表达式（5 段 cron） */
   schedule: string;
   /** 是否启用内置定时调度（自建部署） */
@@ -5340,6 +5344,10 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
           config.CronConfig.enableCatalogIncremental ?? DEFAULT_CRON_CONFIG.enableCatalogIncremental,
         catalogIncrementalHours:
           config.CronConfig.catalogIncrementalHours ?? DEFAULT_CRON_CONFIG.catalogIncrementalHours,
+        enableCatalogMeta:
+          config.CronConfig.enableCatalogMeta ?? DEFAULT_CRON_CONFIG.enableCatalogMeta,
+        catalogMetaLimit:
+          config.CronConfig.catalogMetaLimit ?? DEFAULT_CRON_CONFIG.catalogMetaLimit,
         schedule: config.CronConfig.schedule ?? DEFAULT_CRON_CONFIG.schedule,
         enableSchedule: config.CronConfig.enableSchedule ?? DEFAULT_CRON_CONFIG.enableSchedule,
       });
@@ -6093,6 +6101,63 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
             />
             <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
               按上次同步水位自动缩短窗口，此值为上限；调小可减少每次请求量，调大可避免漏掉更新。
+            </p>
+          </div>
+        )}
+
+        {/* 视频目录元数据同步 */}
+        <div className='mb-4'>
+          <label className='flex items-center justify-between text-sm font-medium text-gray-700 dark:text-gray-300'>
+            <span>视频目录元数据同步（豆瓣 / TMDB）</span>
+            <button
+              type='button'
+              onClick={() =>
+                setCronSettings((prev) => ({
+                  ...prev,
+                  enableCatalogMeta: !prev.enableCatalogMeta,
+                }))
+              }
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+                cronSettings.enableCatalogMeta
+                  ? 'bg-green-600'
+                  : 'bg-gray-300 dark:bg-gray-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-200 ${
+                  cronSettings.enableCatalogMeta ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </label>
+          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+            每次 Cron 触发时，为剧集/电影档案匹配豆瓣与 TMDB 的外部 ID，并按 豆瓣 &gt; TMDB 优先级补充海报、
+            简介、地区、语言与评分（评分存入外部 ID 表，前台展示用）。只处理尚未匹配的档案，未命中的会进入
+            30 天冷却，因此靠多次定时可逐步覆盖全库。手动全量执行见【视频目录 → 同步控制】。
+          </p>
+        </div>
+
+        {cronSettings.enableCatalogMeta && (
+          <div className='mb-4 ml-4'>
+            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+              每次处理的档案上限
+            </label>
+            <input
+              type='number'
+              min={0}
+              max={5000}
+              value={cronSettings.catalogMetaLimit}
+              onChange={(e) =>
+                setCronSettings((prev) => ({
+                  ...prev,
+                  catalogMetaLimit: Math.max(0, Number(e.target.value)),
+                }))
+              }
+              className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+            />
+            <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+              每次定时任务最多扫描的档案数（豆瓣匹配、TMDB 匹配、元数据充实各自计数）。调大可加快覆盖速度，
+              但单次耗时更长；调小则更平滑。
             </p>
           </div>
         )}

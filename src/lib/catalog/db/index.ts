@@ -105,10 +105,26 @@ export interface IMCatalogStoreApi {
   setProfileKind(clusterId: string, kind: string, ts: number): Promise<void>;
 
   /** 列出缺少外部元数据的档案（供批量充实任务使用） */
-  listProfilesNeedingMeta(limit: number, onlyMissingPoster: boolean): Promise<CatalogProfile[]>;
+  listProfilesNeedingMeta(
+    limit: number,
+    onlyMissingPoster: boolean,
+    kinds?: string[]
+  ): Promise<CatalogProfile[]>;
 
-  /** 列出没有指定类型外部 ID 的活跃档案（供豆瓣搜索匹配任务使用） */
-  listProfilesWithoutExtId(idType: string, limit: number): Promise<CatalogProfile[]>;
+  /**
+   * 列出没有指定类型外部 ID 的活跃档案（供豆瓣/TMDB 搜索匹配任务使用）。
+   * kinds 在 SQL 层过滤品类，避免配额被 short/adult 档案挤占；
+   * skipTried 为 true 时跳过已尝试过匹配的档案，使全量扫描能持续推进（§23）。
+   */
+  listProfilesWithoutExtId(
+    idType: string,
+    limit: number,
+    kinds?: string[],
+    skipTried?: boolean
+  ): Promise<CatalogProfile[]>;
+
+  /** 记录一次外部 ID 匹配 / 元数据充实的尝试时间，供对应查询在冷却期内跳过（§23） */
+  markAttempt(clusterIds: string[], column: 'match' | 'meta', ts: number): Promise<void>;
 
   /** 升级档案的主外部 ID（douban 优先），见 CATALOG_DESIGN.md §4.6 */
   promotePrimaryExt(clusterId: string, extType: string, extValue: string): Promise<void>;

@@ -387,3 +387,24 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | P5 | 后台「站点与界面 → 站点配置 → 定时任务配置」新增：表达式输入框（即时校验 + 中文含义 + 下次触发时间预览）、「立即执行一次」按钮（`POST /api/admin/cron/run`）、内置调度开关 | 浏览器实测：非法表达式显示「（表达式无效）」；`0 3 * * 1` 显示「第 0 分 / 3 点 / 周一，下次触发约 2026-11-23 03:00」；保存落库；按钮提示「已触发一次定时任务」 |
 
 验证：`npx tsc --noEmit` 0 error；`npx jest` 10 suites / 87 tests 全过（新增 cron-schedule 9 例，instrumentation 测试补 mock）；改动文件 eslint 0 error（admin/page.tsx 的 2 个 error 为改动前已存在）。文档：docs/integration/TVBOX.md 的 Cron 一节改写为「可配置 + 自建部署由内置调度器触发」。
+
+---
+
+## 23. 豆瓣/TMDB 评分缺失的三个根因，可续跑的元数据任务与后台权限修复
+
+用户需求："豆瓣评分和 tmdb 数据都没有，请分析原因并解决"。
+
+排查结论（先证明链路是通的，再定位断点）：`catalog_profiles.douban_score/tmdb_score` 已在 §18 删除，检索时由 `profileHitColumns` 用 `catalog_external_ids` 的标量子查询附带，所以"没有评分"等价于"外部 ID 表里没有 rating"。实测该表 7048 行 douban **全部 source_key='cms'、rating 有值 0 行**，tmdb 行 0 行；而手工调用 `enrichCluster`（庆余年第二季 douban 34937650）能正常写入 rating 7.3 / vote_count 380617，TMDB `/search/tv` 用 .env 里的 key 也能搜到结果 —— 说明豆瓣/TMDB 抓取与写库代码本身没问题，问题在"根本没被调用到"和"写入顺序"。
+
+| # | 决定 | 理由 / 验证 |
+|---|---|---|
+| Q1 | 根因 A 修复：候选查询在 SQL 层按品类过滤。`listProfilesNeedingMeta` / `listProfilesWithoutExtId` 新增 `kinds?` 参数（`db/sqlite.ts` 的 `kindFilterSql()` 生成 `AND kind IN (...)`），`douban-match.ts`、`tmdb-match.ts`、`enrich.ts` 传入 `['tv','movie']` | 原实现把过滤放在 JS 循环里 `continue`，而查询按 `hit_count DESC` 排序；库里 short/adult 档案远多于 tv/movie，limit 全被其它品类占满，实测 `scanned 3 / skipped 3`，13617 条 tv/movie 永远排不到队首 |
+| Q2 | 根因 B 修复：CMS 自带评分随外部 ID 一起写入。`ingest()` 删除原先"先 UPDATE rating=COALESCE(rating,?)"的补写，改为把 `cmsDoubanScore` 作为 `addExtId` 的 rating 参数 | 原 UPDATE 早于 `addExtId` 执行，新建档案时那一行还不存在，UPDATE 影响 0 行 → 6634 条 CMS douban 行 rating 全 NULL。`addExtId` 的 `ON CONFLICT ... rating=COALESCE(excluded.rating, catalog_external_ids.rating)` 天然实现"已有评分不被空值覆盖" |
+| Q3 | 根因 C 修复：元数据阶段与全量同步解耦。`sync.ts` 抽出 `runMetaPass()`（豆瓣匹配 → TMDB 匹配 → 档案充实，三阶段各自计数、可反复调用续跑），`DEFAULT_AUTO_ENRICH_LIMIT` 由 200 改为 0（不限）；新增 `startMetaTask/stopMetaTask/isMetaTaskRunning/getMetaTaskStatus`（global `__CATALOG_META__`），全量同步收尾仍会调用 | 原先元数据只在"全部源全部跑完"后执行一次且上限 200；11 个源仍在 400–660 页长跑，收尾从未触发。解耦后可随时手动/定时推进 |
+| Q4 | 可续跑不空转：迁移新增 `match_attempted_at` / `meta_attempted_at` 列，尝试过但没命中的档案由 `markAttempt(clusterIds, 'match'|'meta', ts)` 打点，候选查询带 30 天冷却（`MATCH_RETRY_COOLDOWN_MS`）跳过 | `limit=0`（不限）也不会每次重复扫同一批无解档案；副作用：新加源后 30 天内不会重试旧档案（可接受，必要时清列） |
+| Q5 | 新增 `POST/GET/DELETE /api/catalog/meta`（启动 / 状态统计 / 停止，走 `catalogApiGuard`），后台「视频目录 → 同步控制」加 `MetaTaskPanel`（启动、上限、停止、上次统计） | 长跑中的全量同步不必中断也能补元数据；后台可视化推进进度 |
+| Q6 | 定时任务新增「视频目录元数据同步」：CronConfig 加 `enableCatalogMeta`(默认 true) 与 `catalogMetaLimit`(默认 500)，`/api/cron` 第二组并行任务调用 `startMetaTask` 并轮询等待，统计写入 `stats.tasks.catalogMeta`；`POST /api/admin/site` 逐字段合并这两个新键；后台 Cron 设置页加开关与"每次处理的档案上限"输入 | 沿用 §22 的教训：任何新增 CronConfig 字段必须登记在 site 接口的逐字段合并里，否则保存时被丢弃 |
+| Q7 | 顺带修复后台/目录接口整体 401：`lib/admin-auth.ts` 的 `resolveRoleFromConfig` 只认 `role === 'admin'`，而用户表站长 role 是 `'owner'`；只有当 `process.env.USERNAME` 与 cookie 用户名相同时才走 owner 快路径，Windows 自带的 `USERNAME`（darkicerain/darki）遮蔽 .env 时整个后台失去权限。现改为 `owner→'owner'`、`admin→'admin'`，与仓库其它接口的 `admin || owner` 判断一致 | 实测：修复前 `/api/catalog/stats`、`/api/admin/*`（走 ensureAdmin）全 401，只校验 cookie 的 `/api/admin/cron/run` 返回 200。注意 `instrumentation.ts` 的 USERNAME 纠正只在进程启动时执行一次，dev 热重载不会重跑，权限类改动必须重启 dev server |
+
+验证：`npx tsc --noEmit` 0 error；`npx jest` 11 suites / 92 tests 全过（新增 `meta-candidates.test.ts` 5 例：kinds 过滤不被其它品类挤占、`markAttempt` 冷却跳过/不跳过、`listProfilesNeedingMeta` kinds+冷却、CMS 评分随外部 ID 入库、已有评分不被无评分源覆盖）；改动文件 eslint 0 error。
+运行侧实测：元数据任务运行数分钟后，`catalog_external_ids` 由「douban 8033 行 / rating 1 行、tmdb 0 行」变为「douban 8033 行 / rating 28 行、tmdb 57 行（rating 26）、imdb 30 行」，`meta_source='douban'` 的档案由 1 增至 6，`match_attempted_at` 打点 20 条 —— 三类数据（douban id、tmdb id、rating）都开始产生。

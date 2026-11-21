@@ -61,7 +61,10 @@ export interface SyncOptions {
   sources?: string[];
   /** 全量同步结束后自动充实 tv/movie 档案的豆瓣/TMDB 元数据（任务 7），默认开启 */
   autoEnrich?: boolean;
-  /** 自动充实的档案上限，默认 200 */
+  /**
+   * 自动元数据阶段的档案上限，默认 0（不限，直到候选耗尽）。
+   * 未命中的档案会进入冷却期，因此不限也不会反复空转；需要限流时传正数。
+   */
   autoEnrichLimit?: number;
 }
 
@@ -426,34 +429,15 @@ export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): P
       // 分批小步执行，失败不影响同步结果本身。
       if (!c.stopRequested && opts.autoEnrich !== false) {
         try {
-          const { matchProfilesMissingDouban } = await import('./douban-match');
-          const { matchProfilesMissingTmdb } = await import('./tmdb-match');
-          const { enrichProfiles } = await import('./enrich');
-          // 先为没有豆瓣 ID 的 tv/movie 档案做搜索相似度匹配，再补 TMDB ID 匹配
-          // （§21：两个 ID 都要），最后按 豆瓣 > TMDB 优先级批量充实元数据。
-          let remaining = Math.max(0, opts.autoEnrichLimit ?? 200);
-          while (remaining > 0 && !c.stopRequested) {
-            const step = Math.min(20, remaining);
-            const m = await matchProfilesMissingDouban({ limit: step });
-            if (m.scanned === 0) break;
-            remaining -= m.scanned;
-          }
-          remaining = Math.max(0, opts.autoEnrichLimit ?? 200);
-          while (remaining > 0 && !c.stopRequested) {
-            const step = Math.min(20, remaining);
-            const m = await matchProfilesMissingTmdb({ limit: step });
-            if (m.scanned === 0) break;
-            remaining -= m.scanned;
-          }
-          remaining = Math.max(0, opts.autoEnrichLimit ?? 200);
-          while (remaining > 0 && !c.stopRequested) {
-            const r = await enrichProfiles({
-              limit: Math.min(50, remaining),
-              onlyMissingPoster: false
-            });
-            remaining -= r.scanned;
-            if (r.scanned === 0) break;
-          }
+          const stats = await runMetaPass({
+            limit: opts.autoEnrichLimit ?? DEFAULT_AUTO_ENRICH_LIMIT,
+            shouldStop: () => c.stopRequested
+          });
+          console.log(
+            `[catalog] 元数据阶段完成：豆瓣匹配 ${stats.doubanMatch.matched}/${stats.doubanMatch.scanned}，` +
+              `TMDB 匹配 ${stats.tmdbMatch.matched}/${stats.tmdbMatch.scanned}，` +
+              `充实 豆瓣 ${stats.enrich.douban} / TMDB ${stats.enrich.tmdb} / 失败 ${stats.enrich.failed}`
+          );
         } catch (err) {
           console.warn('[catalog] 自动元数据充实失败:', (err as Error)?.message ?? err);
         }
@@ -470,6 +454,181 @@ export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): P
 
 export function stopFullSync(): void {
   controller().stopRequested = true;
+}
+
+/* ---------------- 元数据阶段（豆瓣/TMDB 匹配 + 充实，CATALOG_DECISIONS §23） ---------------- */
+
+/** 自动元数据阶段的档案上限：0 表示不限，直到没有候选为止 */
+export const DEFAULT_AUTO_ENRICH_LIMIT = 0;
+
+export interface MetaPassStats {
+  doubanMatch: { scanned: number; matched: number; enriched: number; noMatch: number; failed: number; skipped: number };
+  tmdbMatch: { scanned: number; matched: number; noMatch: number; failed: number; skipped: number };
+  enrich: { scanned: number; douban: number; tmdb: number; failed: number; skipped: number };
+  stopped: boolean;
+}
+
+const emptyDoubanMatch = () => ({ scanned: 0, matched: 0, enriched: 0, noMatch: 0, failed: 0, skipped: 0 });
+const emptyTmdbMatch = () => ({ scanned: 0, matched: 0, noMatch: 0, failed: 0, skipped: 0 });
+const emptyEnrich = () => ({ scanned: 0, douban: 0, tmdb: 0, failed: 0, skipped: 0 });
+
+/**
+ * 元数据阶段：为缺 douban ID 的 tv/movie 档案做豆瓣搜索匹配 → 补 TMDB ID 匹配 →
+ * 按 豆瓣 > TMDB > CMS 优先级批量充实（含评分，写入 catalog_external_ids）。
+ * 三个阶段都是"可续跑"的：未命中的档案会被打上尝试时间，下轮跳过，
+ * 因此反复调用能持续推进，直到候选耗尽（limit=0 表示不限）。
+ */
+export async function runMetaPass(
+  opts: {
+    limit?: number;
+    shouldStop?: () => boolean;
+    /** 每批结束后回调最新统计，供后台任务面板显示实时进度 */
+    onProgress?: (stats: MetaPassStats) => void;
+  } = {}
+): Promise<MetaPassStats> {
+  const { matchProfilesMissingDouban } = await import('./douban-match');
+  const { matchProfilesMissingTmdb } = await import('./tmdb-match');
+  const { enrichProfiles } = await import('./enrich');
+  const stop = opts.shouldStop ?? (() => false);
+  // limit <= 0 → 不限，跑到没有候选为止
+  const budget = opts.limit ?? DEFAULT_AUTO_ENRICH_LIMIT;
+  const stats: MetaPassStats = {
+    doubanMatch: emptyDoubanMatch(),
+    tmdbMatch: emptyTmdbMatch(),
+    enrich: emptyEnrich(),
+    stopped: false
+  };
+
+  const phases: Array<{
+    budget: number;
+    step: (n: number) => Promise<number>;
+  }> = [
+    {
+      budget: budget,
+      step: async (n) => {
+        const m = await matchProfilesMissingDouban({ limit: Math.min(20, n) });
+        Object.assign(stats.doubanMatch, {
+          scanned: stats.doubanMatch.scanned + m.scanned,
+          matched: stats.doubanMatch.matched + m.matched,
+          enriched: stats.doubanMatch.enriched + m.enriched,
+          noMatch: stats.doubanMatch.noMatch + m.noMatch,
+          failed: stats.doubanMatch.failed + m.failed,
+          skipped: stats.doubanMatch.skipped + m.skipped
+        });
+        return m.scanned;
+      }
+    },
+    {
+      budget: budget,
+      step: async (n) => {
+        const m = await matchProfilesMissingTmdb({ limit: Math.min(20, n) });
+        Object.assign(stats.tmdbMatch, {
+          scanned: stats.tmdbMatch.scanned + m.scanned,
+          matched: stats.tmdbMatch.matched + m.matched,
+          noMatch: stats.tmdbMatch.noMatch + m.noMatch,
+          failed: stats.tmdbMatch.failed + m.failed,
+          skipped: stats.tmdbMatch.skipped + m.skipped
+        });
+        return m.scanned;
+      }
+    },
+    {
+      budget: budget,
+      step: async (n) => {
+        const r = await enrichProfiles({
+          limit: Math.min(50, n),
+          onlyMissingPoster: false
+        });
+        Object.assign(stats.enrich, {
+          scanned: stats.enrich.scanned + r.scanned,
+          douban: stats.enrich.douban + r.douban,
+          tmdb: stats.enrich.tmdb + r.tmdb,
+          failed: stats.enrich.failed + r.failed,
+          skipped: stats.enrich.skipped + r.skipped
+        });
+        return r.scanned;
+      }
+    }
+  ];
+
+  for (const phase of phases) {
+    let remaining = Math.max(0, phase.budget);
+    while (!stop() && (remaining > 0 || phase.budget <= 0)) {
+      const step = phase.budget > 0 ? Math.min(200, remaining) : 200;
+      const scanned = await phase.step(step);
+      opts.onProgress?.(stats);
+      if (scanned === 0) break;
+      remaining -= scanned;
+    }
+    if (stop()) {
+      stats.stopped = true;
+      break;
+    }
+  }
+  return stats;
+}
+
+/* ---------------- 后台元数据任务（可反复启动，断点续跑） ---------------- */
+
+interface MetaController {
+  running: boolean;
+  stopRequested: boolean;
+  startedAt?: number;
+  lastStats?: MetaPassStats;
+  error?: string;
+}
+
+function metaController(): MetaController {
+  const g = globalThis as unknown as { __CATALOG_META__?: MetaController };
+  if (!g.__CATALOG_META__) g.__CATALOG_META__ = { running: false, stopRequested: false };
+  return g.__CATALOG_META__;
+}
+
+export function isMetaTaskRunning(): boolean {
+  return metaController().running;
+}
+
+export function getMetaTaskStatus(): Omit<MetaController, 'lastStats'> & {
+  stats?: MetaPassStats;
+} {
+  const m = metaController();
+  const { lastStats, ...rest } = m;
+  return { ...rest, stats: lastStats };
+}
+
+export function stopMetaTask(): void {
+  metaController().stopRequested = true;
+}
+
+/**
+ * 启动后台元数据任务（豆瓣匹配 → TMDB 匹配 → 充实）。
+ * 与全量同步独立，可单独反复调用；候选耗尽或调用 stopMetaTask 时结束。
+ */
+export function startMetaTask(opts: { limit?: number } = {}): boolean {
+  const m = metaController();
+  if (m.running) return false;
+  m.running = true;
+  m.stopRequested = false;
+  m.startedAt = Date.now();
+  m.error = undefined;
+  void (async () => {
+    try {
+      m.lastStats = await runMetaPass({
+        limit: opts.limit ?? DEFAULT_AUTO_ENRICH_LIMIT,
+        shouldStop: () => m.stopRequested,
+        // 长跑期间后台面板要能看到进度，不能等整轮结束才更新
+        onProgress: (stats) => {
+          m.lastStats = { ...stats };
+        }
+      });
+    } catch (err) {
+      m.error = (err as Error)?.message ?? String(err);
+      console.error('[catalog] 元数据任务失败:', m.error);
+    } finally {
+      m.running = false;
+    }
+  })();
+  return true;
 }
 
 /* ---------------- 增量同步（§21，苹果 CMS 的 h= 参数） ---------------- */

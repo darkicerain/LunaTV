@@ -1,18 +1,18 @@
-/* eslint-disable no-console,@typescript-eslint/no-explicit-any */
+/* eslint-disable no-console */
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import { getSpiderJarFromBlob, uploadSpiderJarToBlob } from '@/lib/blobStorage';
+import { DEFAULT_CRON_CONFIG } from '@/lib/admin.types';
+import { uploadSpiderJarToBlob } from '@/lib/blobStorage';
 import { getConfig, refineConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchVideoDetail } from '@/lib/fetchVideoDetail';
 import { refreshLiveChannels } from '@/lib/live';
-import { getSpiderJar } from '@/lib/spiderJar';
-import { SearchResult, Favorite, PlayRecord } from '@/lib/types';
-import { recordRequest, getDbQueryCount, resetDbQueryCount } from '@/lib/performance-monitor';
-import { cleanupExpiredCache, validateCacheSize } from '@/lib/video-cache';
+import { getDbQueryCount, recordRequest, resetDbQueryCount } from '@/lib/performance-monitor';
 import { cronCache } from '@/lib/server-cache';
-import { DEFAULT_CRON_CONFIG } from '@/lib/admin.types';
+import { getSpiderJar } from '@/lib/spiderJar';
+import { Favorite, PlayRecord,SearchResult } from '@/lib/types';
+import { cleanupExpiredCache, validateCacheSize } from '@/lib/video-cache';
 
 export const runtime = 'nodejs';
 
@@ -53,6 +53,12 @@ interface CronStats {
       sources: number;
       ran: number;
       ingested: number;
+      duration: number;
+    };
+    catalogMeta?: {
+      doubanMatched: number;
+      tmdbMatched: number;
+      enriched: number;
       duration: number;
     };
   };
@@ -487,6 +493,48 @@ async function cronJob() {
       }
       console.log(`✅ 视频目录增量更新完成 (耗时: ${duration}ms)`);
       return { sources: sites.length, ran, ingested: result.ingested };
+    })(),
+
+    // 视频目录元数据同步（§23）：为 tv/movie 档案匹配豆瓣/TMDB ID 并充实评分等元数据。
+    // 每次只处理 catalogMetaLimit 条（未命中的档案进入冷却期），靠多次定时逐步覆盖全库。
+    (async () => {
+      const config = await getConfig();
+      const cronConfig = config.CronConfig || DEFAULT_CRON_CONFIG;
+      if (cronConfig.enableCatalogMeta === false) {
+        console.log('⏭️ 视频目录元数据同步已关闭，跳过');
+        return { skipped: true };
+      }
+      console.log('🎬 视频目录元数据同步...');
+      const start = Date.now();
+      const { startMetaTask, isMetaTaskRunning } = await import('@/lib/catalog/sync');
+      if (isMetaTaskRunning()) {
+        console.log('⏭️ 元数据任务已在运行（手动启动），本次跳过');
+        return { skipped: true, reason: 'already-running' };
+      }
+      const limit = cronConfig.catalogMetaLimit ?? 500;
+      startMetaTask({ limit });
+      // 等待本次配额跑完，避免定时任务提前退出
+      while (isMetaTaskRunning()) {
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      const duration = Date.now() - start;
+      const { getMetaTaskStatus } = await import('@/lib/catalog/sync');
+      const stats = getMetaTaskStatus().stats;
+      if (currentCronStats) {
+        currentCronStats.tasks.catalogMeta = {
+          doubanMatched: stats?.doubanMatch?.matched ?? 0,
+          tmdbMatched: stats?.tmdbMatch?.matched ?? 0,
+          enriched: (stats?.enrich?.douban ?? 0) + (stats?.enrich?.tmdb ?? 0),
+          duration
+        };
+      }
+      console.log(
+        `✅ 视频目录元数据同步完成 (耗时: ${duration}ms)：豆瓣匹配 ${stats?.doubanMatch?.matched ?? 0}，TMDB 匹配 ${stats?.tmdbMatch?.matched ?? 0}，充实 ${(stats?.enrich?.douban ?? 0) + (stats?.enrich?.tmdb ?? 0)}`
+      );
+      return {
+        doubanMatched: stats?.doubanMatch?.matched ?? 0,
+        tmdbMatched: stats?.tmdbMatch?.matched ?? 0
+      };
     })()
   ]);
 

@@ -1,4 +1,4 @@
-/* eslint-disable no-console */
+﻿/* eslint-disable no-console */
 /**
  * 豆瓣搜索相似度匹配（CATALOG_DESIGN.md §4.6 补充，见 CATALOG_DECISIONS.md §13）
  * 对没有 douban 外部 ID 的档案，调用豆瓣联想搜索接口 j/subject_suggest 按标题检索候选，
@@ -213,9 +213,16 @@ export async function matchProfilesMissingDouban(opts: {
   if (!store) {
     return { scanned: 0, matched: 0, enriched: 0, noMatch: 0, failed: 0, skipped: 0 };
   }
-  const list = await store.listProfilesWithoutExtId('douban', opts.limit ?? 20);
-  const out = { scanned: list.length, matched: 0, enriched: 0, noMatch: 0, failed: 0, skipped: 0 };
   const kinds = opts.kinds ?? ['tv', 'movie'];
+  // 品类过滤必须在 SQL 层做：否则候选被 short/adult 档案挤占，tv/movie 永远排不到队首（§23）
+  const list = await store.listProfilesWithoutExtId(
+    'douban',
+    opts.limit ?? 20,
+    kinds,
+    true
+  );
+  const out = { scanned: list.length, matched: 0, enriched: 0, noMatch: 0, failed: 0, skipped: 0 };
+  const tried: string[] = [];
   for (const p of list) {
     try {
       // 任务 7：只针对 tv/movie 做豆瓣匹配与同步，其它品类跳过
@@ -223,6 +230,7 @@ export async function matchProfilesMissingDouban(opts: {
         out.skipped++;
         continue;
       }
+      tried.push(p.cluster_id);
       // 简易限流：豆瓣接口不宜高频
       await new Promise((r) => setTimeout(r, 500));
       const m = await matchDoubanIdForProfile(p);
@@ -238,6 +246,12 @@ export async function matchProfilesMissingDouban(opts: {
       console.warn('[douban-match] 档案处理失败', p.cluster_id, e);
       out.failed++;
     }
+  }
+  // 未命中的档案记录尝试时间，下轮长跑跳过，让扫描能持续推进
+  try {
+    await store.markAttempt(tried, 'match', Date.now());
+  } catch (err) {
+    console.warn('[douban-match] 记录匹配尝试失败', (err as Error)?.message ?? err);
   }
   return out;
 }

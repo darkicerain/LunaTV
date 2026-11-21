@@ -787,6 +787,8 @@ function SyncTab({ onError }: { onError: (e: unknown) => void }) {
         <span className="text-xs text-gray-500">勾选源则只同步所选；不勾选为全部（后台长跑，游标续跑）</span>
       </div>
 
+      <MetaTaskPanel onError={onError} />
+
       <div className="space-y-2">
         {(status.sources || []).map((s: any) => {
           const st = (status.states || []).find((x: any) => x.source_key === s.key);
@@ -808,6 +810,90 @@ function SyncTab({ onError }: { onError: (e: unknown) => void }) {
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 元数据任务（豆瓣/TMDB 匹配 + 充实，CATALOG_DECISIONS §23） ---------------- */
+
+function MetaTaskPanel({ onError }: { onError: (e: unknown) => void }) {
+  const [status, setStatus] = useState<any>(null);
+  const [limit, setLimit] = useState('0');
+
+  const load = useCallback(() => {
+    api('/api/catalog/meta').then(setStatus).catch(() => setStatus(null));
+  }, []);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const start = () =>
+    api('/api/catalog/meta', {
+      method: 'POST',
+      body: JSON.stringify({ limit: Number.parseInt(limit, 10) || 0 })
+    })
+      .then(load)
+      .catch((e) => {
+        if (String(e?.message) === 'already-running') return;
+        onError(e);
+      });
+  const stop = () => api('/api/catalog/meta', { method: 'DELETE' }).then(load).catch(onError);
+
+  const stats = status?.stats;
+  return (
+    <div className="mb-4 p-3 rounded-lg border border-gray-200 dark:border-gray-800">
+      <div className="flex items-center gap-2 mb-2 text-sm">
+        <span className="font-medium flex items-center gap-1">
+          <Sparkles className="h-4 w-4" />元数据同步（豆瓣 / TMDB）
+        </span>
+        <button
+          onClick={start}
+          disabled={status?.running}
+          title="为 tv/movie 档案匹配豆瓣 ID、TMDB ID，并按 豆瓣 > TMDB 优先级充实标题/海报/简介/评分。任务可停止后续跑"
+          className="px-3 py-1.5 rounded bg-emerald-600 text-white disabled:opacity-50 flex items-center gap-1"
+        >
+          <Play className="h-4 w-4" />
+          {status?.running ? '元数据任务运行中' : '启动元数据同步'}
+        </button>
+        <button
+          onClick={stop}
+          disabled={!status?.running}
+          className="px-3 py-1.5 rounded bg-gray-200 dark:bg-gray-800 disabled:opacity-50 flex items-center gap-1"
+        >
+          <Square className="h-4 w-4" />停止
+        </button>
+        <label className="flex items-center gap-1 text-xs text-gray-500">
+          上限（0=不限）
+          <input
+            value={limit}
+            onChange={(e) => setLimit(e.target.value.replace(/[^0-9]/g, ''))}
+            className="w-20 text-sm p-1 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900"
+          />
+        </label>
+        <button onClick={load} className="p-1.5 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
+          <RefreshCw className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="text-xs text-gray-500 space-y-0.5">
+        <div>
+          开始：{fmtTime(status?.startedAt)} · 状态：
+          {status?.running ? '运行中' : status?.error ? `失败（${status.error}）` : stats ? '已结束' : '未运行'}
+        </div>
+        {stats && (
+          <div>
+            豆瓣匹配：扫描 {stats.doubanMatch?.scanned ?? 0} / 命中 {stats.doubanMatch?.matched ?? 0}
+            （充实成功 {stats.doubanMatch?.enriched ?? 0}，未匹配 {stats.doubanMatch?.noMatch ?? 0}）
+            · TMDB 匹配：扫描 {stats.tmdbMatch?.scanned ?? 0} / 命中 {stats.tmdbMatch?.matched ?? 0}
+            · 元数据充实：豆瓣 {stats.enrich?.douban ?? 0} / TMDB {stats.enrich?.tmdb ?? 0} / 失败 {stats.enrich?.failed ?? 0}
+            {stats.stopped ? '（已手动停止）' : ''}
+          </div>
+        )}
+        <div>
+          未命中的档案会进入 30 天冷却期，重复启动可向后续扫描；评分写入 catalog_external_ids，前台按 豆瓣 &gt; TMDB 展示。
+        </div>
       </div>
     </div>
   );

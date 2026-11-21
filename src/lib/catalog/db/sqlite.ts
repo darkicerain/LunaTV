@@ -13,11 +13,11 @@ import path from 'node:path';
 
 import { CATALOG_DDL_SQLITE } from './ddl.sqlite';
 import type { CandidateQuery, IMCatalogStoreApi } from './index';
+import { AUTO_MERGE_SCORE, DEDUP_RULES_VERSION, DEDUP_WEIGHTS, REVIEW_SCORE_FLOOR } from '../dedup-rules';
 import { kindFromTypeName } from '../kinds';
+import { FACET_NORM_VERSION, mediaMetaOverlap, normalizeMediaMeta } from '../media-normalize';
 import { normalizeTitle,normVersion } from '../normalize';
 import { normPersonName,normTagName } from '../people';
-import { AUTO_MERGE_SCORE, DEDUP_RULES_VERSION, DEDUP_WEIGHTS, REVIEW_SCORE_FLOOR } from '../dedup-rules';
-import { FACET_NORM_VERSION, mediaMetaOverlap, normalizeMediaMeta } from '../media-normalize';
 import type {
   CatalogExternalId,
   CatalogMember,
@@ -89,11 +89,23 @@ interface ProfileSearchRow {
   updated_at?: number;
 }
 
+/** 外部 ID 匹配失败后，多久之内不再重复尝试（§23：避免长跑反复空转） */
+const MATCH_RETRY_COOLDOWN_MS = 30 * 24 * 3600 * 1000; // 30 天
+
+/** 生成 `AND kind IN (?,?)` 片段；kinds 为空时返回空片段（见 CATALOG_DECISIONS §23） */
+function kindFilterSql(kinds?: string[]): { sql: string; params: unknown[] } {
+  const list = Array.isArray(kinds) ? kinds.filter((k) => typeof k === 'string' && k) : [];
+  if (!list.length) return { sql: '', params: [] };
+  return {
+    sql: ` AND kind IN (${list.map(() => '?').join(',')})`,
+    params: list
+  };
+}
+
 /**
  * 两处检索 SELECT 共用的档案列清单（t 为表名或别名前缀）。
  * 评分/投票数只在 catalog_external_ids 存储，这里以标量子查询附带（CATALOG_DECISIONS §18）。
- */
-const profileHitColumns = (t: string) => `
+ */const profileHitColumns = (t: string) => `
   ${t}.cluster_id, ${t}.canonical_title, ${t}.norm_title, ${t}.season_token, ${t}.year, ${t}.kind,
   ${t}.type_name, ${t}.poster, ${t}.primary_ext_type, ${t}.primary_ext_id,
   ${t}.region, ${t}.language, ${t}.summary, ${t}.remarks,
@@ -217,6 +229,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       `ALTER TABLE catalog_profiles ADD COLUMN language TEXT`,
       `ALTER TABLE catalog_profiles ADD COLUMN summary TEXT`,
       `ALTER TABLE catalog_profiles ADD COLUMN remarks TEXT`,
+      `ALTER TABLE catalog_profiles ADD COLUMN match_attempted_at INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE catalog_profiles ADD COLUMN meta_attempted_at INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE catalog_external_ids ADD COLUMN rating REAL`,
       `ALTER TABLE catalog_external_ids ADD COLUMN vote_count INTEGER`
     ]) {
@@ -684,23 +698,44 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   }
 
   /** 列出缺少外部元数据的档案（默认只挑没有海报的，便于优先处理） */
-  async listProfilesNeedingMeta(limit: number, onlyMissingPoster: boolean): Promise<CatalogProfile[]> {
+  async listProfilesNeedingMeta(
+    limit: number,
+    onlyMissingPoster: boolean,
+    kinds?: string[]
+  ): Promise<CatalogProfile[]> {
     const cap = Math.max(1, Math.min(limit, 500));
     const where = onlyMissingPoster
       ? "AND (poster IS NULL OR poster = '')"
       : "AND meta_rank < 3";
+    const kindSql = kindFilterSql(kinds);
+    // 已尝试过且仍未取信外部元数据的档案进入冷却，避免每轮都在无解档案上空转（§23）
+    const triedSql = onlyMissingPoster ? '' : ` AND COALESCE(meta_attempted_at, 0) < ?`;
     const rows = this.db
       .prepare(
         `SELECT * FROM catalog_profiles
-         WHERE state = 'active' ${where}
+         WHERE state = 'active' ${where}${triedSql}${kindSql.sql}
          ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
       )
-      .all(cap);
+      .all(
+        ...(triedSql ? [Date.now() - MATCH_RETRY_COOLDOWN_MS] : []),
+        ...kindSql.params,
+        cap
+      );
     return rows as CatalogProfile[];
   }
 
-  async listProfilesWithoutExtId(idType: string, limit: number): Promise<CatalogProfile[]> {
+  async listProfilesWithoutExtId(
+    idType: string,
+    limit: number,
+    kinds?: string[],
+    skipTried?: boolean
+  ): Promise<CatalogProfile[]> {
     const cap = Math.max(1, Math.min(limit, 500));
+    const kindSql = kindFilterSql(kinds);
+    // 冷却期内不再重复尝试，避免每轮长跑都在同一批无解档案上空转（§23）
+    const triedSql = skipTried
+      ? `AND COALESCE(match_attempted_at, 0) < ?`
+      : '';
     const rows = this.db
       .prepare(
         `SELECT * FROM catalog_profiles
@@ -709,10 +744,25 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
              SELECT 1 FROM catalog_external_ids e
              WHERE e.cluster_id = catalog_profiles.cluster_id AND e.id_type = ?
            )
+           ${triedSql}${kindSql.sql}
          ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
       )
-      .all(idType, cap);
+      .all(
+        idType,
+        ...(skipTried ? [Date.now() - MATCH_RETRY_COOLDOWN_MS] : []),
+        ...kindSql.params,
+        cap
+      );
     return rows as CatalogProfile[];
+  }
+
+  async markAttempt(clusterIds: string[], column: 'match' | 'meta', ts: number): Promise<void> {
+    if (!clusterIds.length) return;
+    const col = column === 'meta' ? 'meta_attempted_at' : 'match_attempted_at';
+    const stmt = this.db.prepare(
+      `UPDATE catalog_profiles SET ${col} = ? WHERE cluster_id = ?`
+    );
+    for (const id of clusterIds) stmt.run(ts, id);
   }
 
   async promotePrimaryExt(clusterId: string, extType: string, extValue: string): Promise<void> {
@@ -1251,15 +1301,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           clusterId
         );
     }
-    const doubanId = typeof c.doubanId === 'string' ? c.doubanId : '';
-    if (doubanId && c.doubanScore && c.doubanScore > 0) {
-      this.db
-        .prepare(
-          `UPDATE catalog_external_ids SET rating = COALESCE(rating, ?)
-           WHERE id_type = 'douban' AND id_value = ?`
-        )
-        .run(c.doubanScore, doubanId);
-    }
+    // CMS 自带的豆瓣评分随外部 ID 一起写入（§23）：之前用单独的 UPDATE 补写，
+    // 但它先于下面的 addExtId 执行，新档案的外部 ID 行还不存在 → 评分被静默丢弃。
+    const cmsDoubanScore = c.doubanScore && c.doubanScore > 0 ? c.doubanScore : null;
 
     // CMS 侧的演员/导演（vod_actor/vod_director）也入库；不覆盖外部高优先级来源的标记
     if (c.actors?.length || c.directors?.length) {
@@ -1278,6 +1322,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         id_value: ext.value,
         cluster_id: clusterId,
         source_key: c.sourceKey,
+        rating: ext.type === 'douban' ? cmsDoubanScore : null,
         created_at: now
       });
       // 主外部 ID 也按可信度选择：douban > tmdb/其它（§4.6，充实元数据时优先取豆瓣）

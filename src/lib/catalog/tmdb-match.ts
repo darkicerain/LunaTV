@@ -1,4 +1,4 @@
-/* eslint-disable no-console */
+﻿/* eslint-disable no-console */
 /**
  * TMDB 搜索相似度匹配（CATALOG_DECISIONS §21）
  * 对没有 tmdb 外部 ID 的档案，调用 TMDB /search 接口按标题+年份检索候选，
@@ -212,15 +212,22 @@ export async function matchProfilesMissingTmdb(opts: {
   if (!apiKey) {
     return { scanned: 0, matched: 0, noMatch: 0, failed: 0, skipped: 0 };
   }
-  const list = await store.listProfilesWithoutExtId('tmdb', opts.limit ?? 20);
+  const list = await store.listProfilesWithoutExtId(
+    'tmdb',
+    opts.limit ?? 20,
+    opts.kinds ?? ['tv', 'movie'],
+    true
+  );
   const out = { scanned: list.length, matched: 0, noMatch: 0, failed: 0, skipped: 0 };
   const kinds = opts.kinds ?? ['tv', 'movie'];
+  const tried: string[] = [];
   for (const p of list) {
     try {
       if (!kinds.includes(p.kind)) {
         out.skipped++;
         continue;
       }
+      tried.push(p.cluster_id);
       const m = await matchTmdbIdForProfile(p, apiKey);
       if (!m) out.noMatch++;
       else out.matched++;
@@ -228,6 +235,11 @@ export async function matchProfilesMissingTmdb(opts: {
       console.warn('[tmdb-match] 档案处理失败', p.cluster_id, e);
       out.failed++;
     }
+  }
+  try {
+    await store.markAttempt(tried, 'match', Date.now());
+  } catch (err) {
+    console.warn('[tmdb-match] 记录匹配尝试失败', (err as Error)?.message ?? err);
   }
   return out;
 }

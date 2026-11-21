@@ -331,12 +331,14 @@ export async function enrichProfiles(opts: {
   if (!store) {
     return { scanned: 0, douban: 0, tmdb: 0, failed: 0, skipped: 0 };
   }
+  const kinds = opts.kinds ?? ['tv', 'movie'];
   const list: CatalogProfile[] = await store.listProfilesNeedingMeta(
     opts.limit ?? 50,
-    opts.onlyMissingPoster ?? true
+    opts.onlyMissingPoster ?? true,
+    kinds
   );
   const out = { scanned: list.length, douban: 0, tmdb: 0, failed: 0, skipped: 0 };
-  const kinds = opts.kinds ?? ['tv', 'movie'];
+  const failedIds: string[] = [];
   for (const p of list) {
     // 任务 7：只对 tv/movie 同步豆瓣/TMDB 元数据，其它品类跳过
     if (!kinds.includes(p.kind)) {
@@ -346,7 +348,16 @@ export async function enrichProfiles(opts: {
     const r = await enrichCluster(p.cluster_id);
     if (r.applied === 'douban') out.douban++;
     else if (r.applied === 'tmdb') out.tmdb++;
-    else out.failed++;
+    else {
+      out.failed++;
+      failedIds.push(p.cluster_id);
+    }
+  }
+  // 没有外部 ID / 外部接口取不到的档案记录尝试时间，批量任务才能持续推进（§23）
+  try {
+    await store.markAttempt(failedIds, 'meta', Date.now());
+  } catch (err) {
+    console.warn('[enrich] 记录充实尝试失败', (err as Error)?.message ?? err);
   }
   return out;
 }

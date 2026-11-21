@@ -175,6 +175,14 @@ export async function POST(request: NextRequest) {
           cronConfig.catalogIncrementalHours ??
           prev?.catalogIncrementalHours ??
           DEFAULT_CRON_CONFIG.catalogIncrementalHours,
+        enableCatalogMeta:
+          cronConfig.enableCatalogMeta ??
+          prev?.enableCatalogMeta ??
+          DEFAULT_CRON_CONFIG.enableCatalogMeta,
+        catalogMetaLimit:
+          cronConfig.catalogMetaLimit ??
+          prev?.catalogMetaLimit ??
+          DEFAULT_CRON_CONFIG.catalogMetaLimit,
         schedule: cronConfig.schedule ?? prev?.schedule ?? DEFAULT_CRON_CONFIG.schedule,
         enableSchedule:
           cronConfig.enableSchedule ?? prev?.enableSchedule ?? DEFAULT_CRON_CONFIG.enableSchedule,
