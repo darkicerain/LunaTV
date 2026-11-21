@@ -219,6 +219,10 @@ export interface AdminConfig {
     enableCatalogIncremental?: boolean;
     /** 增量更新的最大小时窗口（默认 24，按水位自动缩短） */
     catalogIncrementalHours?: number;
+    /** 定时任务触发表达式（5 段 cron，默认每天 01:00）。自建部署由内置调度器按此触发 */
+    schedule?: string;
+    /** 是否启用内置定时调度（自建部署用；Vercel 由平台触发，此项无效） */
+    enableSchedule?: boolean;
   };
   TrustedNetworkConfig?: {
     enabled: boolean;                    // 是否启用信任网络模式（内网免登录）
@@ -309,4 +313,6 @@ export const DEFAULT_CRON_CONFIG = {
   onlyRefreshOngoing: true,
   enableCatalogIncremental: true,
   catalogIncrementalHours: 24,
+  schedule: '0 1 * * *',
+  enableSchedule: true,
 } as const;

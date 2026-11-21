@@ -212,9 +212,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(alreadyRunningResponse);
   }
 
-  // 时间节流检查：避免频繁触发
+  // 时间节流检查：避免频繁触发（内部调度/手动触发带 force=1 可跳过）
+  const force = new URL(request.url).searchParams.get('force') === '1';
   const now = Date.now();
-  if (now - lastRunAt < MIN_INTERVAL_MS) {
+  if (!force && now - lastRunAt < MIN_INTERVAL_MS) {
     console.log(`⚠️ 距离上次执行不足 ${MIN_INTERVAL_MS / 1000 / 60} 分钟，跳过此次请求`);
     const throttledResponse = {
       success: false,

@@ -1,13 +1,18 @@
-/* eslint-disable @typescript-eslint/no-explicit-any,no-console */
+/* eslint-disable no-console */
 
-import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
+import { NextRequest, NextResponse } from 'next/server';
 
+import { type AdminConfig,DEFAULT_CRON_CONFIG } from '@/lib/admin.types';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { clearConfigCache, getConfig } from '@/lib/config';
+import { isValidCronExpression } from '@/lib/cron-schedule';
 import { db } from '@/lib/db';
 
 export const runtime = 'nodejs';
+
+/** 后台提交的 Cron 配置（可能只含部分字段，缺省沿用已存值或默认值） */
+type CronConfigPayload = Partial<NonNullable<AdminConfig['CronConfig']>>;
 
 export async function POST(request: NextRequest) {
   const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';
@@ -74,13 +79,7 @@ export async function POST(request: NextRequest) {
       TMDBApiKey?: string;
       TMDBLanguage?: string;
       EnableTMDBActorSearch?: boolean;
-      cronConfig?: {
-        enableAutoRefresh: boolean;
-        maxRecordsPerRun: number;
-        onlyRefreshRecent: boolean;
-        recentDays: number;
-        onlyRefreshOngoing: boolean;
-      };
+      cronConfig?: CronConfigPayload;
     };
 
     // 参数校验
@@ -98,6 +97,13 @@ export async function POST(request: NextRequest) {
       typeof EnablePuppeteer !== 'boolean'
     ) {
       return NextResponse.json({ error: '参数格式错误' }, { status: 400 });
+    }
+
+    if (cronConfig?.schedule !== undefined && !isValidCronExpression(cronConfig.schedule)) {
+      return NextResponse.json(
+        { error: '定时任务表达式无效，需为 5 段 cron（分 时 日 月 周），如 "0 1 * * *"' },
+        { status: 400 }
+      );
     }
 
     const adminConfig = await getConfig();
@@ -148,21 +154,30 @@ export async function POST(request: NextRequest) {
 
     // 更新 Cron 配置
     if (cronConfig) {
-      if (!adminConfig.CronConfig) {
-        adminConfig.CronConfig = {
-          enableAutoRefresh: true,
-          maxRecordsPerRun: 100,
-          onlyRefreshRecent: true,
-          recentDays: 30,
-          onlyRefreshOngoing: true,
-        };
-      }
+      // 逐字段合并：未提交的字段沿用已存值（再退回默认值），
+      // 避免新增的 Cron 字段被旧接口签名覆盖丢失
+      const prev = adminConfig.CronConfig;
       adminConfig.CronConfig = {
-        enableAutoRefresh: cronConfig.enableAutoRefresh,
-        maxRecordsPerRun: cronConfig.maxRecordsPerRun,
-        onlyRefreshRecent: cronConfig.onlyRefreshRecent,
-        recentDays: cronConfig.recentDays,
-        onlyRefreshOngoing: cronConfig.onlyRefreshOngoing,
+        enableAutoRefresh:
+          cronConfig.enableAutoRefresh ?? prev?.enableAutoRefresh ?? DEFAULT_CRON_CONFIG.enableAutoRefresh,
+        maxRecordsPerRun:
+          cronConfig.maxRecordsPerRun ?? prev?.maxRecordsPerRun ?? DEFAULT_CRON_CONFIG.maxRecordsPerRun,
+        onlyRefreshRecent:
+          cronConfig.onlyRefreshRecent ?? prev?.onlyRefreshRecent ?? DEFAULT_CRON_CONFIG.onlyRefreshRecent,
+        recentDays: cronConfig.recentDays ?? prev?.recentDays ?? DEFAULT_CRON_CONFIG.recentDays,
+        onlyRefreshOngoing:
+          cronConfig.onlyRefreshOngoing ?? prev?.onlyRefreshOngoing ?? DEFAULT_CRON_CONFIG.onlyRefreshOngoing,
+        enableCatalogIncremental:
+          cronConfig.enableCatalogIncremental ??
+          prev?.enableCatalogIncremental ??
+          DEFAULT_CRON_CONFIG.enableCatalogIncremental,
+        catalogIncrementalHours:
+          cronConfig.catalogIncrementalHours ??
+          prev?.catalogIncrementalHours ??
+          DEFAULT_CRON_CONFIG.catalogIncrementalHours,
+        schedule: cronConfig.schedule ?? prev?.schedule ?? DEFAULT_CRON_CONFIG.schedule,
+        enableSchedule:
+          cronConfig.enableSchedule ?? prev?.enableSchedule ?? DEFAULT_CRON_CONFIG.enableSchedule,
       };
     }
 

@@ -55,6 +55,7 @@ import { createPortal } from 'react-dom';
 import { AdminConfig, AdminConfigResult, DEFAULT_CRON_CONFIG } from '@/lib/admin.types';
 import { ADMIN_SECTION_GROUPS, findAdminSection } from '@/lib/admin-sections';
 import { sourceHasKind } from '@/lib/catalog/source-kinds';
+import { describeCronExpression, isValidCronExpression, nextCronTime } from '@/lib/cron-schedule';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
 
 import AdminPlayStatsCard from '@/components/admin/AdminPlayStatsCard';
@@ -419,6 +420,10 @@ interface CronConfig {
   enableCatalogIncremental: boolean;
   /** 增量更新的最大小时窗口 */
   catalogIncrementalHours: number;
+  /** 定时任务触发表达式（5 段 cron） */
+  schedule: string;
+  /** 是否启用内置定时调度（自建部署） */
+  enableSchedule: boolean;
 }
 
 // 视频源数据类型
@@ -5335,6 +5340,8 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
           config.CronConfig.enableCatalogIncremental ?? DEFAULT_CRON_CONFIG.enableCatalogIncremental,
         catalogIncrementalHours:
           config.CronConfig.catalogIncrementalHours ?? DEFAULT_CRON_CONFIG.catalogIncrementalHours,
+        schedule: config.CronConfig.schedule ?? DEFAULT_CRON_CONFIG.schedule,
+        enableSchedule: config.CronConfig.enableSchedule ?? DEFAULT_CRON_CONFIG.enableSchedule,
       });
     }
   }, [config]);
@@ -5388,6 +5395,33 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
       ...prev,
       DoubanImageProxyType: value,
     }));
+  };
+
+  // cron 表达式即时校验与中文说明
+  const scheduleHint = useMemo(() => {
+    const expr = (cronSettings.schedule || '').trim();
+    if (!isValidCronExpression(expr)) return '（表达式无效）';
+    const next = nextCronTime(expr);
+    return next
+      ? `当前含义：${describeCronExpression(expr)}，下次触发约 ${next.toLocaleString()}。`
+      : `当前含义：${describeCronExpression(expr)}。`;
+  }, [cronSettings.schedule]);
+
+  // 立即执行一次定时任务
+  const handleRunCronNow = async () => {
+    await withLoading('runCronNow', async () => {
+      try {
+        const resp = await fetch('/api/admin/cron/run', { method: 'POST' });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.ok === false) {
+          throw new Error(data.error || data.message || `触发失败: ${resp.status}`);
+        }
+        showSuccess('已触发一次定时任务', showAlert);
+      } catch (err) {
+        showError(err instanceof Error ? err.message : '触发失败', showAlert);
+        throw err;
+      }
+    });
   };
 
   // 保存站点配置
@@ -6062,6 +6096,70 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
             </p>
           </div>
         )}
+
+        {/* 定时任务触发时机 */}
+        <div className='mb-4'>
+          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+            定时任务触发时间（cron 表达式）
+          </label>
+          <div className='flex items-center gap-2'>
+            <input
+              type='text'
+              value={cronSettings.schedule}
+              onChange={(e) =>
+                setCronSettings((prev) => ({ ...prev, schedule: e.target.value }))
+              }
+              placeholder='0 1 * * *'
+              className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent font-mono'
+            />
+            <button
+              type='button'
+              onClick={handleRunCronNow}
+              disabled={isLoading('runCronNow')}
+              className='shrink-0 px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50'
+            >
+              立即执行一次
+            </button>
+          </div>
+          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+            5 段格式：<code className='px-1 py-0.5 bg-gray-100 dark:bg-gray-700 rounded'>分 时 日 月 周</code>
+            ，例如 <code className='px-1 py-0.5 bg-gray-100 dark:bg-gray-700 rounded'>0 1 * * *</code> 每天 01:00，
+            <code className='px-1 py-0.5 bg-gray-100 dark:bg-gray-700 rounded'>0 */6 * * *</code> 每 6 小时。
+            {scheduleHint}
+            Vercel 部署仍由平台按 vercel.json 触发；自建部署由进程内置调度器按此表达式触发。
+          </p>
+        </div>
+
+        {/* 内置定时调度开关 */}
+        <div className='mb-4'>
+          <label className='flex items-center justify-between text-sm font-medium text-gray-700 dark:text-gray-300'>
+            <span>启用内置定时调度（自建部署）</span>
+            <button
+              type='button'
+              onClick={() =>
+                setCronSettings((prev) => ({
+                  ...prev,
+                  enableSchedule: !prev.enableSchedule,
+                }))
+              }
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+                cronSettings.enableSchedule
+                  ? 'bg-green-600'
+                  : 'bg-gray-300 dark:bg-gray-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-200 ${
+                  cronSettings.enableSchedule ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </label>
+          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+            Docker / 本地常驻运行时没有平台 Cron，由服务进程自己按上面的表达式触发定时任务；
+            如果你已用系统 crontab、K8s CronJob 或外部监控来请求 /api/cron，请关闭此项避免重复执行。
+          </p>
+        </div>
       </div>
 
       {/* 搜索接口可拉取最大页数 */}

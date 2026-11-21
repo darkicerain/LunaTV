@@ -370,3 +370,20 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 > 已改为同样写归一值；并新增启动时一次性迁移 `normalizeStoredFacetsOnce()`（catalog_meta.facet_norm_version
 > 记录版本，别名表扩充后 bump FACET_NORM_VERSION 即自动重扫存量档案）。重跑后实测：region 只剩"中国大陆"等
 > 规范值，language 只剩"普通话"等；/api/catalog/facets 的地区/语言维度也已只剩规范值。
+
+
+---
+
+## 22. 定时任务可配置：修复 CronConfig 被保存接口丢弃，新增内置调度器与 cron 表达式设置
+
+用户需求："定时任务同步 cmsapi 不可配置"。
+
+| # | 决定 | 理由 / 验证 |
+|---|---|---|
+| P1 | 根因修复：`POST /api/admin/site` 之前只用 5 个旧字段重建 `adminConfig.CronConfig`，把 §21 新增的 `enableCatalogIncremental` / `catalogIncrementalHours` 直接丢弃 —— 后台开关每次保存后即失效。改为**逐字段合并**（提交值 ?? 已存值 ?? 默认值），请求类型改为 `Partial<NonNullable<AdminConfig['CronConfig']>>` | DB 实测：旧签名保存后 CronConfig 只剩 5 个键；修复后即使只提交旧 5 字段也能保留其余字段 |
+| P2 | `CronConfig` 新增 `schedule`（5 段 cron，默认 `0 1 * * *`）与 `enableSchedule`（默认 true）；保存时校验表达式，非法返回 400 | 原先触发时间只硬编码在 vercel.json，自建部署根本没有触发入口 |
+| P3 | 新增 `src/lib/cron-schedule.ts`：零依赖 cron 解析 / 匹配 / 下次触发预览 / 中文描述（支持通配、步长、区间、列表；日与周都被显式限定时按 cron 经典「或」语义；`7`＝周日） | 与 vercel.json 同格式；附 jest 9 例（解析、越界、步长、按日、按周、下一次时间、描述） |
+| P4 | 新增 `src/lib/cron-scheduler.ts`：自建（Docker / 本地常驻）部署没有平台 Cron，进程内每分钟按 `schedule` 检查并回调自身 `/api/cron?force=1`；`VERCEL=1`、`LUNATV_DISABLE_INTERNAL_CRON=1` 或 `enableSchedule=false` 时不启用；由 `instrumentation.register()` 启动（原实现只在 win32 分支执行，现改为先启动调度器再做 USERNAME 纠正） | 实测：改完表达式立即生效并自动触发一次（stats 显示 duration 6s、tasks 完整）。两个坑：(1) 必须直接 `db.getAdminConfig()`，`getConfig()` 有 5 分钟进程内缓存，会读到旧表达式；(2) `/api/cron` 自带 5 分钟节流，小于 5 分钟的表达式会被吞，故内部触发带 `force=1` 跳过节流（调度器已做「同一分钟只触发一次」去重） |
+| P5 | 后台「站点与界面 → 站点配置 → 定时任务配置」新增：表达式输入框（即时校验 + 中文含义 + 下次触发时间预览）、「立即执行一次」按钮（`POST /api/admin/cron/run`）、内置调度开关 | 浏览器实测：非法表达式显示「（表达式无效）」；`0 3 * * 1` 显示「第 0 分 / 3 点 / 周一，下次触发约 2026-11-23 03:00」；保存落库；按钮提示「已触发一次定时任务」 |
+
+验证：`npx tsc --noEmit` 0 error；`npx jest` 10 suites / 87 tests 全过（新增 cron-schedule 9 例，instrumentation 测试补 mock）；改动文件 eslint 0 error（admin/page.tsx 的 2 个 error 为改动前已存在）。文档：docs/integration/TVBOX.md 的 Cron 一节改写为「可配置 + 自建部署由内置调度器触发」。

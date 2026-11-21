@@ -8,6 +8,12 @@ import path from "node:path";
 
 import { register } from "@/instrumentation";
 
+// register() 会启动内置定时调度；测试里 mock 掉，避免真的起定时器/发请求
+const startCronScheduler = jest.fn();
+jest.mock("@/lib/cron-scheduler", () => ({
+  startCronScheduler: () => startCronScheduler(),
+}));
+
 function makeTempEnv(contents: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "luna-env-"));
   fs.writeFileSync(path.join(dir, ".env"), contents, "utf8");
@@ -26,6 +32,7 @@ describe("instrumentation USERNAME 纠正", () => {
 
   beforeEach(() => {
     delete process.env.LUNATV_USERNAME_RESOLVED;
+    startCronScheduler.mockClear();
     warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
   });
 
@@ -61,6 +68,8 @@ describe("instrumentation USERNAME 纠正", () => {
 
     expect(process.env.USERNAME).toBe("deploy");
     expect(warnSpy).not.toHaveBeenCalled();
+    // 任何平台都要先启动内置定时调度
+    expect(startCronScheduler).toHaveBeenCalled();
   });
 
   it(".env 未声明 USERNAME 时保持系统值", async () => {
