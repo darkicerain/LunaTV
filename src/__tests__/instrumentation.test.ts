@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { register } from "@/instrumentation";
+import { resetOwnerUsernameGuard } from "@/lib/owner-username";
 
 // register() 会启动内置定时调度；测试里 mock 掉，避免真的起定时器/发请求
 const startCronScheduler = jest.fn();
@@ -31,7 +32,7 @@ describe("instrumentation USERNAME 纠正", () => {
   let warnSpy: jest.SpyInstance | undefined;
 
   beforeEach(() => {
-    delete process.env.LUNATV_USERNAME_RESOLVED;
+    resetOwnerUsernameGuard();
     startCronScheduler.mockClear();
     warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {});
   });

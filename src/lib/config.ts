@@ -6,6 +6,7 @@ import { db } from '@/lib/db';
 
 import { AdminConfig } from './admin.types';
 import { sourceHasKind } from './catalog/source-kinds';
+import { resolveOwnerUsernameOnce } from './owner-username';
 import { DEFAULT_USER_AGENT } from './user-agent';
 
 export interface ApiSite {
@@ -342,6 +343,10 @@ async function getInitConfig(configFile: string, subConfig: {
 }
 
 export async function getConfig(): Promise<AdminConfig> {
+  // 处理请求的 worker 进程未必执行过 instrumentation.register()，这里兜底纠正
+  // 被 Windows 系统变量遮蔽的站长账号（进程内只真正解析一次）
+  resolveOwnerUsernameOnce();
+
   // 命中未过期的内存缓存
   if (cachedConfig && Date.now() - cachedConfigAt < CONFIG_TTL_MS) {
     return cachedConfig;
