@@ -17,7 +17,7 @@ import { kindFromTypeName } from '../kinds';
 import { normalizeTitle,normVersion } from '../normalize';
 import { normPersonName,normTagName } from '../people';
 import { AUTO_MERGE_SCORE, DEDUP_RULES_VERSION, DEDUP_WEIGHTS, REVIEW_SCORE_FLOOR } from '../dedup-rules';
-import { mediaMetaOverlap, normalizeMediaMeta } from '../media-normalize';
+import { FACET_NORM_VERSION, mediaMetaOverlap, normalizeMediaMeta } from '../media-normalize';
 import type {
   CatalogExternalId,
   CatalogMember,
@@ -199,6 +199,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     } catch {
       /* 列已存在 */
     }
+    this.normalizeStoredFacetsOnce();
     // 轻量列迁移（幂等）：元数据取信优先级（CATALOG_DESIGN.md §4.6）
     for (const ddl of [
       `ALTER TABLE catalog_profiles ADD COLUMN meta_source TEXT NOT NULL DEFAULT 'cms'`,
@@ -262,6 +263,54 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     this.setMeta('schema_version', '2');
     this.setMeta('norm_version', String(normVersion()));
     this.setMeta('built_at', String(now));
+  }
+
+  /**
+   * 一次性迁移：把历史写入的地区/语言原值改写为规范值（CATALOG_DECISIONS §21）。
+   * 归一规则扩展后重跑即可覆盖旧数据，因此用 catalog_meta 记录已应用的迁移版本。
+   */
+  private normalizeStoredFacetsOnce(): void {
+    const META_KEY = 'facet_norm_version';
+    const target = String(FACET_NORM_VERSION);
+    let done = '';
+    try {
+      const row = this.db.prepare('SELECT value FROM catalog_meta WHERE key = ?').get(META_KEY) as
+        | { value: string }
+        | undefined;
+      done = row ? String(row.value) : '';
+    } catch {
+      return;
+    }
+    if (done === target) return;
+    const update = this.db.prepare(
+      'UPDATE catalog_profiles SET region = ? WHERE cluster_id = ?'
+    );
+    const updateLang = this.db.prepare(
+      'UPDATE catalog_profiles SET language = ? WHERE cluster_id = ?'
+    );
+    let changed = 0;
+    for (const kind of ['region', 'language'] as const) {
+      const rows = this.db
+        .prepare(
+          `SELECT cluster_id, ${kind} AS v FROM catalog_profiles WHERE ${kind} IS NOT NULL AND ${kind} <> ''`
+        )
+        .all() as Array<{ cluster_id: string; v: string }>;
+      const stmt = kind === 'region' ? update : updateLang;
+      for (const r of rows) {
+        const canon = normalizeMediaMeta(r.v, kind);
+        if (!canon || canon === r.v) continue;
+        stmt.run(canon, r.cluster_id);
+        changed++;
+      }
+    }
+    this.db
+      .prepare(
+        'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      )
+      .run(META_KEY, target);
+    if (changed > 0) {
+      console.log(`[catalog] 地区/语言归一化迁移完成，更新 ${changed} 个档案（v${target}）`);
+    }
   }
 
   /* ---------------- 档案 / 成员 ---------------- */
@@ -1195,8 +1244,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
            WHERE cluster_id = ?`
         )
         .run(
-          c.region ?? null,
-          c.language ?? null,
+          region,
+          language,
           c.summary ?? null,
           c.remarks ?? null,
           clusterId

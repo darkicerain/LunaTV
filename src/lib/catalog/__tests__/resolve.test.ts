@@ -200,6 +200,24 @@ describe('catalog store: ingest / resolve', () => {
     expect(p?.language).toBe('普通话');
   });
 
+  it('判重 v2：已有档案补空时也写入归一后的地区/语言', async () => {
+    const a = await store.ingest(candidate({ title: '补空归一作品', year: '2021' }));
+    expect((await store.getProfile(a.clusterId))?.region).toBeNull();
+    await store.ingest(
+      candidate({
+        sourceKey: 'srcB',
+        vodId: '701',
+        title: '补空归一作品',
+        year: '2021',
+        region: '大陆',
+        language: '国语'
+      })
+    );
+    const p = await store.getProfile(a.clusterId);
+    expect(p?.region).toBe('中国大陆');
+    expect(p?.language).toBe('普通话');
+  });
+
   it('审核队列：入队/列出/裁决', async () => {
     const id = 'rvw_test1';
     await store.enqueueReview({

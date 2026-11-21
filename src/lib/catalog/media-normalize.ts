@@ -81,6 +81,12 @@ const REGION_CANON: Array<[string, string[]]> = [
   ['瑞典/挪威', ['北欧']]
 ];
 
+/**
+ * 归一化规则版本：别名表扩充后 bump 此值，启动时会重新扫描存量档案并改写。
+ * 记录在 catalog_meta.facet_norm_version（见 db/sqlite.ts）。
+ */
+export const FACET_NORM_VERSION = 1;
+
 export type MediaMetaFieldKind = 'language' | 'region';
 
 const SPLIT_RE = /[/,、|；;·]| 或 /;

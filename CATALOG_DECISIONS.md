@@ -365,3 +365,8 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | N8 | 清空重跑：删 data/catalog.db（重建空库）+ `scripts/clear-catalog-cache.js` 扫删 kvrocks 的 `cat:*` 键，再 POST /api/catalog/sync/start 重跑全量（收尾自动 豆瓣匹配→TMDB匹配→元数据充实） | 旧 region/language 脏值与旧判重队列数据清零，新规则与归一化从第一条数据起生效 |
 
 验证：`npx tsc --noEmit` 0 error；`npx jest` 7 suites / 66 tests 全过（新增 media-normalize 6 例、enrich-merge 4 例、判重 v2 3 例）；改动文件 eslint 0 error（admin/page.tsx 的 2 个 error 为改动前已存在）。
+
+> 启动验证补充（同日）：发现"已有档案补空"分支仍写入未归一的 CMS 原值（143 个"大陆"、291 个"国语"），
+> 已改为同样写归一值；并新增启动时一次性迁移 `normalizeStoredFacetsOnce()`（catalog_meta.facet_norm_version
+> 记录版本，别名表扩充后 bump FACET_NORM_VERSION 即自动重扫存量档案）。重跑后实测：region 只剩"中国大陆"等
+> 规范值，language 只剩"普通话"等；/api/catalog/facets 的地区/语言维度也已只剩规范值。
