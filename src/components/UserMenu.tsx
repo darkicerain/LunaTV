@@ -26,19 +26,20 @@ import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
-import { CURRENT_VERSION } from '@/lib/version';
-import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
+// 用户菜单不再展示版本信息，相关依赖一并停用
+// import { CURRENT_VERSION } from '@/lib/version';
+// import { UpdateStatus } from '@/lib/version_check';
 import type { PlayRecord, Favorite } from '@/lib/types';
 
 import { useDownload } from '@/contexts/DownloadContext';
 
-import { VersionPanel } from './VersionPanel';
+// import { VersionPanel } from './VersionPanel';
 import VideoCard from './VideoCard';
 import { SettingsPanel } from './SettingsPanel';
 import {
   useWatchRoomConfigQuery,
   useServerConfigQuery,
-  useVersionCheckQuery,
+  // useVersionCheckQuery,
   usePlayRecordsQuery,
   useFavoritesQuery,
   useChangePasswordMutation,
@@ -57,11 +58,12 @@ export const UserMenu: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
-  const [isVersionPanelOpen, setIsVersionPanelOpen] = useState(false);
+  // 版本信息已从用户菜单移除
+  // const [isVersionPanelOpen, setIsVersionPanelOpen] = useState(false);
   const [isWatchingUpdatesOpen, setIsWatchingUpdatesOpen] = useState(false);
   const [isContinueWatchingOpen, setIsContinueWatchingOpen] = useState(false);
   const [isFavoritesOpen, setIsFavoritesOpen] = useState(false);
-  const [storageType, setStorageType] = useState<string>(() => {
+  const [storageType] = useState<string>(() => {
     // 🔧 优化：直接从 RUNTIME_CONFIG 读取初始值，避免默认值导致的多次渲染
     if (typeof window !== 'undefined') {
       return (window as any).RUNTIME_CONFIG?.STORAGE_TYPE || 'localstorage';
@@ -163,8 +165,8 @@ export const UserMenu: React.FC = () => {
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState('');
 
-  // 🚀 TanStack Query - 版本检查
-  const { data: updateStatus = null, isLoading: isChecking } = useVersionCheckQuery();
+  // 🚀 TanStack Query - 版本检查（用户菜单已不展示版本信息，停用）
+  // const { data: updateStatus = null, isLoading: isChecking } = useVersionCheckQuery();
 
   // 数据查询条件
   const dataQueryEnabled = typeof window !== 'undefined' && !!authInfo?.username && storageType !== 'localstorage';
@@ -458,14 +460,8 @@ export const UserMenu: React.FC = () => {
                 </span>
               )}
             </div>
-            <div className='flex items-center justify-between'>
-              <div className='font-semibold text-gray-900 dark:text-gray-100 text-sm truncate'>
-                {authInfo?.username || '游客'}
-              </div>
-              <div className='text-[10px] text-gray-400 dark:text-gray-500'>
-                数据存储：
-                {storageType === 'localstorage' ? '本地' : storageType}
-              </div>
+            <div className='font-semibold text-gray-900 dark:text-gray-100 text-sm truncate'>
+              {authInfo?.username || '游客'}
             </div>
           </div>
         </div>
@@ -644,10 +640,9 @@ export const UserMenu: React.FC = () => {
             </button>
           )}
 
-          {/* 分割线 */}
+          {/* 版本信息（已停用，前面的分割线一并停用）
           <div className='my-1 border-t border-gray-200 dark:border-gray-700'></div>
 
-          {/* 版本信息 */}
           <button
             onClick={() => {
               setIsVersionPanelOpen(true);
@@ -671,6 +666,7 @@ export const UserMenu: React.FC = () => {
                 )}
             </div>
           </button>
+          */}
         </div>
       </div>
     </>
@@ -1237,8 +1233,8 @@ export const UserMenu: React.FC = () => {
 
           <User className='w-full h-full relative z-10 group-hover:scale-110 transition-transform duration-300' />
         </button>
-        {/* 统一更新提醒点：版本更新或剧集更新都显示橙色点（仅客户端渲染，避免 SSR hydration 不一致） */}
-        {mounted && ((updateStatus === UpdateStatus.HAS_UPDATE) || (hasActualUpdates && totalUpdates > 0)) && (
+        {/* 统一更新提醒点：剧集更新显示橙色点（版本更新的部分已随版本信息停用）（仅客户端渲染，避免 SSR hydration 不一致） */}
+        {mounted && (hasActualUpdates && totalUpdates > 0) && (
           <div className='absolute top-[2px] right-[2px] w-2 h-2 bg-yellow-500 rounded-full animate-pulse shadow-lg shadow-yellow-500/50'></div>
         )}
       </div>
@@ -1271,11 +1267,12 @@ export const UserMenu: React.FC = () => {
         mounted &&
         createPortal(favoritesPanel, document.body)}
 
-      {/* 版本面板 */}
+      {/* 版本面板（已停用）
       <VersionPanel
         isOpen={isVersionPanelOpen}
         onClose={() => setIsVersionPanelOpen(false)}
       />
+      */}
     </>
   );
 };
