@@ -5,7 +5,7 @@
  * 本地目录检索面板（/browse 的"影视资源"Tab，CATALOG_DECISIONS §16 D3/C1）
  * 基于本地目录索引 /api/catalog/search?mode=catalog，
  * 关键词已覆盖标题/演员/导演（人物写入 catalog_people 并被 q 检索），
- * 面板只提供标签输入与分类/年份/地区/语言的点击筛选（数据来自 catalog_tags 等）。
+ * 面板只提供分类/年份/地区/语言的点击筛选（数据来自 catalog_tags 等）。
  * 顶部关键词来自页面级搜索框（query prop）。
  */
 
@@ -61,9 +61,8 @@ export default function CatalogSearchPanel({
   /** 品类（来自 URL ?kind=） */
   kind: string;
 }) {
-  const [tag, setTag] = useState('');
-  const [year, setYear] = useState('');
   // 点击筛选（§19）：分类/年份/地区/语言
+  const [year, setYear] = useState('');
   const [typeName, setTypeName] = useState('');
   const [region, setRegion] = useState('');
   const [language, setLanguage] = useState('');
@@ -75,10 +74,6 @@ export default function CatalogSearchPanel({
   const [hasMore, setHasMore] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  // 补全下拉
-  const [suggestType, setSuggestType] = useState<'tag' | null>(null);
-  const [suggestText, setSuggestText] = useState('');
-  const [suggests, setSuggests] = useState<SuggestItem[]>([]);
   // 筛选项折叠状态（按分组标题）
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
 
@@ -89,7 +84,6 @@ export default function CatalogSearchPanel({
       const sp = new URLSearchParams();
       if (kind) sp.set('kind', kind);
       if (query.trim()) sp.set('q', query.trim());
-      if (tag) sp.set('tag', tag);
       if (year) sp.set('year', year);
       if (typeName) sp.set('type_name', typeName);
       if (region) sp.set('region', region);
@@ -99,7 +93,7 @@ export default function CatalogSearchPanel({
       sp.set('offset', String(off));
       return `/api/catalog/search?${sp.toString()}`;
     },
-    [kind, query, tag, year, typeName, region, language]
+    [kind, query, year, typeName, region, language]
   );
 
   const load = useCallback(
@@ -147,26 +141,6 @@ export default function CatalogSearchPanel({
     return () => clearTimeout(t);
   }, [kind, query]);
 
-  // 补全查询
-  useEffect(() => {
-    if (!suggestType || suggestText.trim().length < 1) {
-      setSuggests([]);
-      return;
-    }
-    const t = setTimeout(async () => {
-      try {
-        const res = await fetch(
-          `/api/catalog/suggest?type=${suggestType}&q=${encodeURIComponent(suggestText)}&limit=10`
-        );
-        const data = await res.json();
-        setSuggests(Array.isArray(data.results) ? data.results : []);
-      } catch {
-        setSuggests([]);
-      }
-    }, 300);
-    return () => clearTimeout(t);
-  }, [suggestType, suggestText]);
-
   // 按标题聚合成卡片组
   const grouped = useMemo(() => {
     const map = new Map<string, SearchResult[]>();
@@ -180,8 +154,6 @@ export default function CatalogSearchPanel({
   }, [results]);
 
   const activeChips: Array<{ label: string; onClear: () => void }> = [];
-  if (tag)
-    activeChips.push({ label: `标签: ${tag}`, onClear: () => setTag('') });
   if (year)
     activeChips.push({ label: `年份: ${year}`, onClear: () => setYear('') });
   if (typeName)
@@ -225,51 +197,6 @@ export default function CatalogSearchPanel({
             {k.label}
           </a>
         ))}
-      </div>
-
-      {/* 标签 / 年份输入（演员、导演已由顶部关键词统一检索） */}
-      <div className="flex flex-wrap items-center gap-2 mb-4">
-        <div className="relative">
-          <input
-            value={tag}
-            onChange={(e) => {
-              setTag(e.target.value);
-              setSuggestType('tag');
-              setSuggestText(e.target.value);
-            }}
-            onFocus={() => {
-              setSuggestType('tag');
-              setSuggestText(tag);
-            }}
-            placeholder="标签"
-            className="w-40 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
-          />
-          {suggestType === 'tag' && suggests.length > 0 && (
-            <div className="absolute z-20 mt-1 w-56 max-h-64 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg">
-              {suggests.map((s) => (
-                <button
-                  key={s.name}
-                  className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200"
-                  onClick={() => {
-                    setTag(s.name);
-                    setSuggests([]);
-                    setSuggestType(null);
-                  }}
-                >
-                  {s.name}
-                  <span className="ml-2 text-xs text-gray-400">{s.count}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        <input
-          value={year}
-          onChange={(e) => setYear(e.target.value.replace(/\D/g, ''))}
-          placeholder="年份"
-          inputMode="numeric"
-          className="w-24 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
-        />
       </div>
 
       {/* 点击筛选：当前上下文下的分类/年份/地区/语言（§19） */}
