@@ -65,6 +65,7 @@ export class SqliteStorage implements IStorage {
       this.db.exec('PRAGMA journal_mode = WAL');
 
       this.initTables();
+      this.migrateAdminConfigTable();
 
       // 定时清理过期缓存
       this.cleanupTimer = setInterval(() => {
@@ -147,9 +148,11 @@ export class SqliteStorage implements IStorage {
         PRIMARY KEY (username, source, id)
       );
 
+      -- 管理员配置：按顶层配置项一行一条（key/value），避免整份 JSON 单行存储
       CREATE TABLE IF NOT EXISTS admin_config (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        value TEXT NOT NULL
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER
       );
 
       CREATE TABLE IF NOT EXISTS cache (
@@ -630,17 +633,78 @@ export class SqliteStorage implements IStorage {
 
   // ==================== 管理员配置 ====================
 
-  async getAdminConfig(): Promise<AdminConfig | null> {
-    const row = this.db
+  /**
+   * 旧版 admin_config 是单行整份 JSON（id=1, value）。检测到旧结构时迁移为
+   * (key, value) 多行表：按 AdminConfig 顶层键拆分，每键一行。
+   */
+  private migrateAdminConfigTable(): void {
+    const cols = this.db
+      .prepare('PRAGMA table_info(admin_config)')
+      .all() as Array<{ name: string }>;
+    if (cols.length === 0) return;
+    if (cols.some((c) => c.name === 'key')) return; // 已是新结构
+    const legacy = this.db
       .prepare('SELECT value FROM admin_config WHERE id = 1')
       .get() as { value: string } | undefined;
-    return row ? (JSON.parse(row.value) as AdminConfig) : null;
+    this.db.exec('DROP TABLE admin_config');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS admin_config (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER
+      );
+    `);
+    if (!legacy?.value) return;
+    try {
+      const obj = JSON.parse(legacy.value) as Record<string, unknown>;
+      const now = Date.now();
+      const stmt = this.db.prepare(
+        'INSERT OR REPLACE INTO admin_config (key, value, updated_at) VALUES (?, ?, ?)'
+      );
+      for (const [k, v] of Object.entries(obj)) {
+        if (v === undefined) continue;
+        stmt.run(k, JSON.stringify(v), now);
+      }
+      console.log(`[SQLite] admin_config 已迁移为 key/value 多行结构（${Object.keys(obj).length} 项）`);
+    } catch (err) {
+      console.error('[SQLite] admin_config 迁移失败，已丢弃旧配置:', err);
+    }
+  }
+
+  async getAdminConfig(): Promise<AdminConfig | null> {
+    const rows = this.db
+      .prepare('SELECT key, value FROM admin_config')
+      .all() as Array<{ key: string; value: string }>;
+    if (rows.length === 0) return null;
+    const out: Record<string, unknown> = {};
+    for (const r of rows) {
+      try {
+        out[r.key] = JSON.parse(r.value);
+      } catch {
+        console.error(`[SQLite] admin_config[${r.key}] JSON 解析失败，已跳过`);
+      }
+    }
+    return out as unknown as AdminConfig;
   }
 
   async setAdminConfig(config: AdminConfig): Promise<void> {
-    this.db
-      .prepare('INSERT OR REPLACE INTO admin_config (id, value) VALUES (1, ?)')
-      .run(JSON.stringify(config));
+    const now = Date.now();
+    const entries = Object.entries(config ?? {}).filter(([, v]) => v !== undefined);
+    const keys = entries.map(([k]) => k);
+    const del = this.db.prepare('DELETE FROM admin_config WHERE key = ?');
+    // 删除本次不再存在的键，再逐键写入
+    const existing = this.db
+      .prepare('SELECT key FROM admin_config')
+      .all() as Array<{ key: string }>;
+    for (const r of existing) {
+      if (!keys.includes(r.key)) del.run(r.key);
+    }
+    const stmt = this.db.prepare(
+      'INSERT OR REPLACE INTO admin_config (key, value, updated_at) VALUES (?, ?, ?)'
+    );
+    for (const [k, v] of entries) {
+      stmt.run(k, JSON.stringify(v), now);
+    }
   }
 
   // ==================== 跳过片头片尾配置 ====================

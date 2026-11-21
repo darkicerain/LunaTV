@@ -196,6 +196,9 @@ function ReviewTab({ onError }: { onError: (e: unknown) => void }) {
           <RefreshCw className="h-4 w-4" />
         </button>
       </div>
+      <div className="mb-3">
+        <DedupRulesPanel />
+      </div>
 
       {items.length === 0 && <p className="text-sm text-gray-500">队列为空</p>}
       <div className="space-y-3">
@@ -208,10 +211,7 @@ function ReviewTab({ onError }: { onError: (e: unknown) => void }) {
               <ProfileCard p={it.left} label="保留（左）" />
               <ProfileCard p={it.right} label="待并入（右）" />
             </div>
-            <details className="mt-2 text-xs text-gray-500">
-              <summary>判重证据</summary>
-              <pre className="whitespace-pre-wrap mt-1">{it.evidence}</pre>
-            </details>
+            <DedupEvidence evidence={it.evidence} />
             {it.status === 'pending' && (
               <div className="mt-2 flex gap-2">
                 <button
@@ -241,6 +241,149 @@ function ReviewTab({ onError }: { onError: (e: unknown) => void }) {
         ))}
       </div>
     </div>
+  );
+}
+
+/** 当前判重规则（版本+权重）展示，数据来自 /api/catalog/rules */
+function DedupRulesPanel() {
+  const [rules, setRules] = useState<any | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    api('/api/catalog/rules').then(setRules).catch(() => setRules(null));
+  }, []);
+  if (!rules) return null;
+  return (
+    <div className="text-xs text-gray-500">
+      <button onClick={() => setOpen((v) => !v)} className="hover:underline">
+        判重规则 v{rules.version} · 阈值 {Number(rules.autoMergeScore).toFixed(2)} 自动合并 /{' '}
+        {Number(rules.reviewScoreFloor).toFixed(2)} 入队
+      </button>
+      {open && (
+        <div className="mt-2 p-2 rounded border border-gray-200 dark:border-gray-800">
+          <table className="w-auto text-xs">
+            <thead>
+              <tr className="text-gray-400">
+                <th className="text-left pr-3 font-normal">信号</th>
+                <th className="text-right pr-3 font-normal">权重</th>
+                <th className="text-left font-normal">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rules.rules.map((r: any) => (
+                <tr key={r.signal}>
+                  <td className="pr-3 py-0.5">{r.signal}</td>
+                  <td className="pr-3 py-0.5 text-right">{Number(r.weight).toFixed(2)}</td>
+                  <td className="py-0.5">{r.note}</td>
+                </tr>
+              ))}
+              {rules.excluded.map((r: any) => (
+                <tr key={r.signal} className="text-gray-400">
+                  <td className="pr-3 py-0.5 line-through">{r.signal}</td>
+                  <td className="pr-3 py-0.5 text-right">—</td>
+                  <td className="py-0.5">{r.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 判重信号中文说明（与 db/sqlite.ts scoreCandidate 的 evidence 对应） */
+const DEDUP_SIGNAL_LABEL: Record<string, string> = {
+  normTitle: '归一化标题完全一致',
+  seasonToken: '季标记一致',
+  'season-conflict': '季标记冲突（直接判为不同作品）',
+  year: '年份完全一致',
+  'year±1': '年份相差 1 年',
+  'year-missing': '一方缺少年份',
+  kind: '品类一致',
+  'region-conflict': '地区明确不一致',
+  'language-conflict': '语言明确不一致',
+  'score~': '（旧规则）评分接近',
+  'score-diff': '（旧规则）评分差异大'
+};
+
+function signalLabel(sig: string): string {
+  if (DEDUP_SIGNAL_LABEL[sig]) return DEDUP_SIGNAL_LABEL[sig];
+  if (sig.startsWith('people:')) return `演职人员同名交集 ${sig.slice(7)} 人`;
+  if (sig.startsWith('region:')) return `地区一致 ${sig.slice(7)} 项`;
+  if (sig.startsWith('language:')) return `语言一致 ${sig.slice(9)} 项`;
+  return sig;
+}
+
+/** 判重证据结构化展示（§21）：命中信号 + 规则版本 + 双方字段对比 */
+function DedupEvidence({ evidence }: { evidence: string }) {
+  let data: any = null;
+  try {
+    data = JSON.parse(evidence);
+  } catch {
+    /* 旧格式或人工写入的文本，退回原始展示 */
+  }
+  if (!data) {
+    return (
+      <details className="mt-2 text-xs text-gray-500">
+        <summary>判重证据</summary>
+        <pre className="whitespace-pre-wrap mt-1">{evidence}</pre>
+      </details>
+    );
+  }
+  const signals: string[] = Array.isArray(data.signals) ? data.signals : [];
+  const rows: Array<[string, unknown, unknown]> = [
+    ['标题', data.incoming?.title, data.existing?.title],
+    ['归一标题', data.incoming?.norm_title, data.existing?.norm_title],
+    ['年份', data.incoming?.year, data.existing?.year],
+    ['季标记', data.incoming?.season_token, data.existing?.season_token],
+    ['品类', data.incoming?.kind, data.existing?.kind],
+    ['地区', data.incoming?.region, data.existing?.region],
+    ['语言', data.incoming?.language, data.existing?.language]
+  ];
+  return (
+    <details className="mt-2 text-xs text-gray-500" open>
+      <summary>
+        判重证据
+        {data.ruleVersion ? <span className="ml-2">（规则版本 v{data.ruleVersion}）</span> : null}
+      </summary>
+      <div className="mt-1 space-y-1">
+        {signals.length > 0 ? (
+          <ul className="list-disc pl-5">
+            {signals.map((s) => (
+              <li key={s}>{signalLabel(s)}</li>
+            ))}
+          </ul>
+        ) : (
+          <div>无命中信号</div>
+        )}
+        {data.incoming || data.existing ? (
+          <table className="mt-2 w-auto text-xs border-collapse">
+            <thead>
+              <tr className="text-gray-400">
+                <th className="text-left pr-3 font-normal">字段</th>
+                <th className="text-left pr-3 font-normal">新采集条目</th>
+                <th className="text-left font-normal">已有档案</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows
+                .filter((r) => r[1] != null || r[2] != null)
+                .map(([k, a, b]) => (
+                  <tr key={k}>
+                    <td className="pr-3 py-0.5 text-gray-400">{k}</td>
+                    <td className="pr-3 py-0.5 break-all">{String(a ?? '—')}</td>
+                    <td className="py-0.5 break-all">{String(b ?? '—')}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        ) : null}
+        <details className="mt-1">
+          <summary className="cursor-pointer">原始 JSON</summary>
+          <pre className="whitespace-pre-wrap mt-1">{JSON.stringify(data, null, 2)}</pre>
+        </details>
+      </div>
+    </details>
   );
 }
 

@@ -170,6 +170,58 @@ export async function fetchTmdbMeta(tmdbId: string, apiKey: string): Promise<Enr
   };
 }
 
+const firstValue = (a: unknown, b: unknown): unknown => {
+  if (typeof a === 'string') return a.trim() ? a : b;
+  if (typeof a === 'number') return Number.isFinite(a) && a !== 0 ? a : b;
+  return a ?? b;
+};
+
+/** 按 norm 名去重合并演职/标签列表（高优先级来源在前） */
+function mergeNames(primary?: string[], secondary?: string[]): string[] | undefined {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const n of [...(primary ?? []), ...(secondary ?? [])]) {
+    const v = String(n ?? '').trim();
+    if (!v) continue;
+    const key = v.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(v);
+  }
+  return out.length ? out : undefined;
+}
+
+/**
+ * 字段级合并两份元数据（§21）：以 primary（豆瓣）为准，primary 缺失或为空的字段
+ * 用 secondary（TMDB）补上；演职人员与类型标签取并集。
+ * 合并结果只含非空字段，因此写库时不会把原字段清成空值。
+ */
+export function mergeEnrichMeta(primary: EnrichMeta, secondary?: EnrichMeta): EnrichMeta {
+  if (!secondary) return primary;
+  const merged: EnrichMeta = { ...primary };
+  const scalarKeys: Array<keyof EnrichMeta> = [
+    'canonicalTitle',
+    'poster',
+    'year',
+    'typeName',
+    'region',
+    'language',
+    'summary'
+  ];
+  for (const k of scalarKeys) {
+    (merged as Record<string, unknown>)[k] = firstValue(primary[k], secondary[k]) ?? undefined;
+  }
+  merged.actors = mergeNames(primary.actors, secondary.actors);
+  merged.directors = mergeNames(primary.directors, secondary.directors);
+  merged.genres = mergeNames(primary.genres, secondary.genres);
+  const extras = [...(primary.extraExtIds ?? [])];
+  for (const x of secondary.extraExtIds ?? []) {
+    if (!extras.some((e) => e.type === x.type && e.value === x.value)) extras.push(x);
+  }
+  merged.extraExtIds = extras.length ? extras : undefined;
+  return merged;
+}
+
 /**
  * 按优先级充实单个档案。
  * 返回实际写入的来源；档案没有任何外部 ID 或均失败时 applied 为 null（保留 CMS 值）。
@@ -224,33 +276,45 @@ export async function enrichCluster(
     }
   };
 
+  let doubanMeta: EnrichMeta | null = null;
+  let tmdbMeta: EnrichMeta | null = null;
+  let apiKeyMissing = false;
+
   // 优先级 1：豆瓣
   if (doubanId) {
     const meta = await fetchDoubanMeta(String(doubanId));
     if (meta) {
+      doubanMeta = meta;
       await persistExt('douban', String(doubanId), meta);
-      if (await store.applyEnrichedMeta(clusterId, meta, 'douban', Date.now())) {
-        return { applied: 'douban' };
-      }
     }
   }
-  // 优先级 2：TMDB
+  // 优先级 2：TMDB（两个来源都尝试，供字段级合并补空）
   if (tmdbId) {
     const cfg = await getConfig();
     const apiKey = cfg.SiteConfig?.TMDBApiKey || '';
     if (apiKey) {
       const meta = await fetchTmdbMeta(String(tmdbId), apiKey);
       if (meta) {
+        tmdbMeta = meta;
         await persistExt('tmdb', String(tmdbId), meta);
-        if (await store.applyEnrichedMeta(clusterId, meta, 'tmdb', Date.now())) {
-          return { applied: 'tmdb' };
-        }
       }
     } else {
-      return { applied: null, reason: 'TMDBApiKey 未配置' };
+      apiKeyMissing = true;
     }
   }
-  // 优先级 3：均不可用 → 保留 CMS 数据
+
+  if (doubanMeta) {
+    // 豆瓣为准，TMDB 只补豆瓣没有的字段；整份按 douban 优先级写入
+    const merged = mergeEnrichMeta(doubanMeta, tmdbMeta ?? undefined);
+    await store.applyEnrichedMeta(clusterId, merged, 'douban', Date.now());
+    return { applied: 'douban' };
+  }
+  if (tmdbMeta) {
+    await store.applyEnrichedMeta(clusterId, tmdbMeta, 'tmdb', Date.now());
+    return { applied: 'tmdb' };
+  }
+  // 均不可用 → 保留 CMS 数据
+  if (tmdbId && apiKeyMissing) return { applied: null, reason: 'TMDBApiKey 未配置' };
   return {
     applied: null,
     reason: doubanId || tmdbId ? '外部元数据获取失败' : '无外部 ID'

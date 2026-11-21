@@ -16,6 +16,8 @@ import type { CandidateQuery, IMCatalogStoreApi } from './index';
 import { kindFromTypeName } from '../kinds';
 import { normalizeTitle,normVersion } from '../normalize';
 import { normPersonName,normTagName } from '../people';
+import { AUTO_MERGE_SCORE, DEDUP_RULES_VERSION, DEDUP_WEIGHTS, REVIEW_SCORE_FLOOR } from '../dedup-rules';
+import { mediaMetaOverlap, normalizeMediaMeta } from '../media-normalize';
 import type {
   CatalogExternalId,
   CatalogMember,
@@ -56,9 +58,7 @@ function newId(prefix: string): string {
   return `${prefix}_${nanoid()}`;
 }
 
-/** L2-L5 判定的最小置信阈值（CATALOG_DESIGN.md §4） */
-const AUTO_MERGE_SCORE = 0.88;
-const REVIEW_SCORE_FLOOR = 0.62;
+// L2-L5 判定的置信阈值与打分权重见 dedup-rules.ts（后台规则展示同源）
 
 /** searchProfiles 内部行形状 */
 interface ProfileSearchRow {
@@ -415,6 +415,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
    * douban(rank 3) 可覆盖 tmdb(rank 2) 与 cms(rank 1)；tmdb 不覆盖 douban。
    * 只覆盖传入的非空字段，其余保持原值。
    */
+  /**
+   * 写入外部元数据（CATALOG_DECISIONS §21）。
+   * 语义为"字段级合并"：调用方传入的只是本次拿到的字段，未传/为空的字段保持原值；
+   * enrich 流程按 豆瓣 > TMDB > CMS 的优先级调用（meta_rank 门禁保证低优先级来源
+   * 不覆盖高优先级来源已写入的值），因此 TMDB 只能在豆瓣没写过的档案上生效。
+   */
   async applyEnrichedMeta(
     clusterId: string,
     meta: {
@@ -443,6 +449,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       );
     }
     // 评分只写 catalog_external_ids（enrich 里经 addExtId 写回），profiles 不冗余（§18）
+    if (meta.region) meta.region = normalizeMediaMeta(meta.region, 'region') ?? undefined;
+    if (meta.language) meta.language = normalizeMediaMeta(meta.language, 'language') ?? undefined;
     const rank = metaRank(metaSource);
     const r = this.db
       .prepare(
@@ -830,73 +838,82 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return out;
   }
 
-  private scoreCandidate(c: IngestCandidate, norm: NormalizedTitle, p: CatalogProfile): number {
+  /**
+   * 判重打分（CATALOG_DECISIONS §21，规则版本 DEDUP_RULES_VERSION）。
+   * 归一标题是全等前提，其余字段为加分/减分证据。评分（豆瓣评分）不再参与判重：
+   * 它是元数据而非身份特征，同分不同片、同片不同分都很常见。
+   * 地区 / 语言按归一后的规范值比较，一致加分、明确不一致减分。
+   */
+  private scoreCandidate(
+    c: IngestCandidate,
+    norm: NormalizedTitle,
+    p: CatalogProfile
+  ): { score: number; evidence: string[] } {
     let score = 0;
     const evidence: string[] = [];
 
+    const w = DEDUP_WEIGHTS;
     if (p.norm_title === norm.normTitle) {
-      score += 0.55;
+      score += w.normTitle;
       evidence.push('normTitle');
-    } else return 0;
+    } else return { score: 0, evidence };
 
     if ((p.season_token || '') === norm.seasonToken) {
-      score += 0.15;
+      score += w.seasonToken;
       evidence.push('seasonToken');
     } else if (p.season_token && norm.seasonToken) {
-      return 0; // 季标记冲突
+      return { score: 0, evidence: ['season-conflict'] }; // 季标记冲突
     }
 
     if (norm.year && p.year) {
       const diff = Math.abs(norm.year - p.year);
       if (diff === 0) {
-        score += 0.2;
+        score += w.yearExact;
         evidence.push('year');
       } else if (diff === 1) {
-        score += 0.08;
+        score += w.yearOffByOne;
         evidence.push('year±1');
       }
     } else {
-      score += 0.1; // 年份缺失只给少量分
+      score += w.yearMissing; // 年份缺失只给中性分
       evidence.push('year-missing');
     }
 
     if (p.kind && norm.kindHint && p.kind === norm.kindHint) {
-      score += 0.1;
+      score += w.kind;
       evidence.push('kind');
     }
 
     // 演职人员交集（CATALOG_DECISIONS §15）：同名演员/导演越多，越可能是同一部作品
     const overlap = this.personOverlap(c, p.cluster_id);
     if (overlap > 0) {
-      score += Math.min(overlap * 0.08, 0.24);
+      score += Math.min(overlap * w.perPerson, w.peopleMax);
       evidence.push(`people:${overlap}`);
     }
 
-    // 评分接近度（CATALOG_DECISIONS §17/§18）：CMS 自带的豆瓣评分与档案豆瓣评分接近，
-    // 是"同一部作品"的弱证据；差异过大则轻微减分。
-    // 档案评分不在 profiles 上，按需从 catalog_external_ids 取一条。
-    const cmsScore = Number(c.doubanScore ?? 0);
-    if (cmsScore > 0) {
-      const row = this.db
-        .prepare(
-          `SELECT rating FROM catalog_external_ids
-           WHERE cluster_id = ? AND id_type = 'douban' AND rating IS NOT NULL LIMIT 1`
-        )
-        .get(p.cluster_id) as { rating: number } | undefined;
-      const profileScore = Number(row?.rating ?? 0);
-      if (profileScore > 0) {
-        const diff = Math.abs(cmsScore - profileScore);
-        if (diff <= 0.5) {
-          score += 0.05;
-          evidence.push('score~');
-        } else if (diff >= 3) {
-          score -= 0.05;
-          evidence.push('score-diff');
-        }
+    // 地区 / 语言一致性（归一后比较，§21）
+    const region = mediaMetaOverlap(c.region, p.region, 'region');
+    if (region.bothKnown) {
+      if (region.overlap > 0) {
+        score += w.regionMatch;
+        evidence.push(`region:${region.overlap}`);
+      } else {
+        score += w.regionConflict;
+        evidence.push('region-conflict');
+      }
+    }
+    const language = mediaMetaOverlap(c.language, p.language, 'language');
+    if (language.bothKnown) {
+      if (language.overlap > 0) {
+        score += w.languageMatch;
+        evidence.push(`language:${language.overlap}`);
+      } else {
+        score += w.languageConflict;
+        evidence.push('language-conflict');
       }
     }
 
-    return Math.min(Math.max(score, 0), 1);
+    return { score: Math.min(Math.max(score, 0), 1), evidence };
   }
 
   /** 候选与档案共有的演员/导演数量（按 norm 名精确匹配） */
@@ -993,13 +1010,19 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     }
 
     // L4：打分
-    let best: { p: CatalogProfile; score: number } | null = null;
+    let best: { p: CatalogProfile; score: number; evidence: string[] } | null = null;
     for (const p of fuzzy) {
       if (this.kindConflict(c, p)) continue;
       if (this.episodeConflict(p, c)) continue;
       if (p.year && norm.year && Math.abs(p.year - norm.year) > 3) continue;
-      const s = this.scoreCandidate(c, { ...norm, kindHint: this.kindHint(c) } as NormalizedTitle, p);
-      if (!best || s > best.score) best = { p, score: s };
+      const scored = this.scoreCandidate(
+        c,
+        { ...norm, kindHint: this.kindHint(c) } as NormalizedTitle,
+        p
+      );
+      if (!best || scored.score > best.score) {
+        best = { p, score: scored.score, evidence: scored.evidence };
+      }
     }
     if (best && best.score >= AUTO_MERGE_SCORE) {
       return {
@@ -1019,20 +1042,30 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         right_cluster: null,
         score: best.score,
         evidence: JSON.stringify({
+          ruleVersion: DEDUP_RULES_VERSION,
+          signals: best.evidence,
           incoming: {
             source_key: c.sourceKey,
             vod_id: c.vodId,
             title: c.title,
             year: norm.year,
             norm_title: norm.normTitle,
-            season_token: norm.seasonToken
+            season_token: norm.seasonToken,
+            kind: this.kindHint(c),
+            region: normalizeMediaMeta(c.region, 'region'),
+            language: normalizeMediaMeta(c.language, 'language'),
+            actors: (c.actors ?? []).slice(0, 12),
+            directors: (c.directors ?? []).slice(0, 6)
           },
           existing: {
             cluster_id: best.p.cluster_id,
             title: best.p.canonical_title,
             year: best.p.year,
             norm_title: best.p.norm_title,
-            season_token: best.p.season_token
+            season_token: best.p.season_token,
+            kind: best.p.kind,
+            region: best.p.region,
+            language: best.p.language
           },
           score: best.score
         }),
@@ -1086,6 +1119,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const now = Date.now();
     const decision = await this.resolve(c);
     const norm = normalizeTitle(c.title, c.year);
+    // CMS 的地区/语言写法杂乱，入库前先归一（§21），保证检索筛选与判重比较一致
+    const region = normalizeMediaMeta(c.region, 'region');
+    const language = normalizeMediaMeta(c.language, 'language');
 
     let clusterId = decision.clusterId;
     let created = false;
@@ -1112,8 +1148,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         episode_count_max: c.episodeGroupCount ?? 0,
         primary_ext_type: null,
         primary_ext_id: null,
-        region: c.region ?? null,
-        language: c.language ?? null,
+        region,
+        language,
         summary: c.summary ?? null,
         remarks: c.remarks ?? null,
         member_count: 0,

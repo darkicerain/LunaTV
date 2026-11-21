@@ -215,6 +215,10 @@ export interface AdminConfig {
     onlyRefreshRecent: boolean;          // 仅刷新最近活跃的记录（默认 true）
     recentDays: number;                  // 最近活跃的天数定义（默认 30）
     onlyRefreshOngoing: boolean;         // 仅刷新连载中的剧集（默认 true）
+    /** 视频目录增量更新：定时按苹果 CMS 的 h= 参数只取最近变更条目（默认 true） */
+    enableCatalogIncremental?: boolean;
+    /** 增量更新的最大小时窗口（默认 24，按水位自动缩短） */
+    catalogIncrementalHours?: number;
   };
   TrustedNetworkConfig?: {
     enabled: boolean;                    // 是否启用信任网络模式（内网免登录）
@@ -303,4 +307,6 @@ export const DEFAULT_CRON_CONFIG = {
   onlyRefreshRecent: true,
   recentDays: 21,            // 优化：覆盖最近3周活跃用户
   onlyRefreshOngoing: true,
+  enableCatalogIncremental: true,
+  catalogIncrementalHours: 24,
 } as const;

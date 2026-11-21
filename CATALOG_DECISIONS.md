@@ -346,3 +346,22 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | L4 | 新增 `src/instrumentation.ts`：仅 win32、仅当 .env 声明 USERNAME 时，按 Next.js 优先级(.env.development.local→.env.local→.env.development→.env)纠正被 Windows 系统变量遮蔽的 `process.env.USERNAME`，一次进程只执行一次（LUNATV_USERNAME_RESOLVED 守卫），附 jest 5 例 | Windows 系统自带 `USERNAME=<登录名>`，dotenv 不覆盖已存在 OS 变量 → 登录 role 降级 user → 后台 catalog API 401 → 后台"卡死"。重启后实测 role=owner、/admin/catalog 正常。长期方案仍需部署侧设置环境变量（见 docs/deployment/DEPLOYMENT.md） |
 | L5 | /shortdrama 分类按钮 key 改 `${type_id}_${type_name}` | 多源聚合的分类接口按 `type_id_type_name` 去重（同名分类不同 id 是合法数据），仅用 type_id 触发 React duplicate key 报错 |
 | L6 | 未登录搜索无数据 + /login 404 的根因是 dev server 实例路由损坏（/、/browse 正常但 /login、/api/* 404），重启 dev server 即恢复；不需要代码改动 | 排查经验：大面积 404 先怀疑 dev server 实例，而非路由代码 |
+
+---
+
+## 21. 判重规则 v2、语言/地区归一化、元数据字段级合并、TMDB ID 匹配、admin_config 拆分与定时增量同步
+
+用户需求：(1) applyEnrichedMeta 全量覆盖语义（豆瓣优先、缺失用 TMDB 补、空字段不覆盖原值）；(2) 语言/地区同义写法合并（普通话/国语/汉语普通话 → 一个，大陆/中国大陆 → 一个）；(3) 豆瓣与 TMDB ID 都要匹配，tv/movie 全量扫描与元数据同步一同执行，取信优先级不变；(4) 判重去掉评分，加入语言/地区字段并优化规则；(5) 后台视频目录页优化（判重证据结构化、展示当前判重规则）；(6) admin_config 重构为 key/value 多行表；(7) 全量重跑之外新增按量（苹果 CMS 参数）定时增量更新；(8) 完成后清空 catalog 数据与全部缓存重跑同步。
+
+| # | 决定 | 理由 / 验证 |
+|---|---|---|
+| N1 | 新增 `src/lib/catalog/media-normalize.ts`：LANGUAGE_CANON / REGION_CANON 别名表（各 29/39 组，中英文与常见别名），`normalizeMediaMeta(v, kind)` 拆分多值串（/,、|；·）→逐项映射规范值→去重保序→'/'连接；`mediaMetaOverlap()` 供判重比较。接入点：`ingest()`（CMS 的 vod_area/vod_lang 入库前归一）、`applyEnrichedMeta()`（豆瓣/TMDB 写入前归一） | 检索 facets、判重、前端筛选都基于同一规范值；清库重跑后旧脏数据自然消除，无需额外迁移任务。附 jest 6 例 |
+| N2 | `enrichCluster` 改为"两个来源都尝试 + 字段级合并"：新增导出 `mergeEnrichMeta(primary, secondary)`——豆瓣字段为准，豆瓣为空/缺失的字段用 TMDB 补，演职人员与 genres 取并集按 norm 名去重，extraExtIds 合并；合并结果以 douban 的 meta_rank 一次写入。`applyEnrichedMeta` 保持"只写传入的非空字段（COALESCE）+ meta_rank 门禁"，语义文档化 | 原实现 TMDB 调用会因 `meta_rank <= 2` 失败被整体跳过，豆瓣缺的字段永远补不上。优先级仍是 豆瓣 > TMDB > CMS。附 jest 4 例 |
+| N3 | 新增 `src/lib/catalog/tmdb-match.ts`：TMDB `/search/movie`+`/search/tv`（带 `year=`/`first_air_date_year=` 过滤、language=zh-CN），`scoreTmdbCandidate` 与判重同一权重体系（normTitle 全等 0.5 + 季标记 0.15 + 年份 0.2 / 差1 0.1 / 缺失 0.1 + 品类 ±0.05），阈值 0.85；已被其它档案占用的 ID 跳过。`matchProfilesMissingTmdb` 只处理 tv/movie，与 `matchProfilesMissingDouban` 一起在 startFullSync 收尾执行（豆瓣先、TMDB 后），再进 enrichProfiles | 用户："豆瓣和 tmdbid 都需要，对 tv/movie 全量扫描，与元数据同步一同执行"。无 API key 时整体跳过不报错 |
+| N4 | 判重规则 v2：新增 `src/lib/catalog/dedup-rules.ts` 作为权重/阈值唯一定义处（DEDUP_RULES_VERSION=2、AUTO_MERGE 0.88、REVIEW_FLOOR 0.62），`scoreCandidate` 引用常量；**删除评分接近度信号**，新增归一后 region 交集 +0.10 / 冲突 −0.08、language 交集 +0.07 / 冲突 −0.05；normTitle 0.55→0.5、kind 0.1→0.05、people 每 0.08(≤0.24)→0.07(≤0.21)、year±1 0.08→0.1。审核队列 evidence 增加 `ruleVersion` 与 `signals` 数组 | 评分是元数据不是身份特征（同分不同片、同片不同分常见）；地区/语言归一后是稳定的身份信号。权重和仍满足"标题+季+年份=满分 0.85 自动合并"。附 jest 3 例（归一一致加分、明确冲突减分、CMS 入库归一） |
+| N5 | 后台：`GET /api/catalog/rules` 返回 `describeDedupRules()`；ReviewTab 顶部可展开"判重规则 vN + 阈值 + 权重表"（含已排除信号说明），判重证据由 raw JSON 改为结构化组件（命中信号中文列表、双方字段对比表、规则版本、可展开原始 JSON，旧格式自动退回 raw 展示） | 用户："优化后台视频目录页面，如：判重证据，更新规则后为更新判重规则字段"。规则与代码同源，改权重后台自动跟随 |
+| N6 | SQLite `admin_config` 改 `(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)`；启动时 `PRAGMA table_info` 检测旧结构（id/value 单行 JSON）→ 建新表并按 AdminConfig 顶层键逐行拆分（一次性，打日志）。`getAdminConfig` 组装各行回对象、`setAdminConfig` 逐键 upsert 并删除消失的键，签名不变 | 上层（lib/db.ts、config.ts、telegram 路由、data_migration）零改动；单键损坏只跳过该键。clearAllData 表名不变 |
+| N7 | 新增 `incrementalSyncSource()` / `runIncrementalSync()`：仅对 `last_status='done'` 的源执行 `?ac=videolist&h=<小时>`（窗口按水位推算，1~24h 封顶；实测苹果 CMS 的 h= 支持率高于 t=，故统一用 h=），沿用分类映射过滤与 ingest，不推进全量游标，只更新 watermark；supports_h_param 未知时先 probe。挂入 /api/cron 第二组并行任务，CronConfig 新增 `enableCatalogIncremental`(默认 true) 与 `catalogIncrementalHours`(默认 24)，后台 Cron 设置页有开关与窗口输入 | 用户："再添加定时任务按量（根据苹果cms api提供的功能）更新"。vercel.json 的 `0 1 * * *` 触发即生效；未完成全量的源自动跳过 |
+| N8 | 清空重跑：删 data/catalog.db（重建空库）+ `scripts/clear-catalog-cache.js` 扫删 kvrocks 的 `cat:*` 键，再 POST /api/catalog/sync/start 重跑全量（收尾自动 豆瓣匹配→TMDB匹配→元数据充实） | 旧 region/language 脏值与旧判重队列数据清零，新规则与归一化从第一条数据起生效 |
+
+验证：`npx tsc --noEmit` 0 error；`npx jest` 7 suites / 66 tests 全过（新增 media-normalize 6 例、enrich-merge 4 例、判重 v2 3 例）；改动文件 eslint 0 error（admin/page.tsx 的 2 个 error 为改动前已存在）。

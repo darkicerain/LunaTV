@@ -17,6 +17,12 @@ export const DEFAULT_CATALOG_TTL_SECONDS = 604800;
 /** 归一化算法版本，写入 profile.norm_version / catalog_meta */
 export const NORM_VERSION = 1;
 
+/**
+ * 判重规则版本（CATALOG_DECISIONS §21）：v2 去掉评分项，加入地区/语言一致性，
+ * 并重排各信号权重。写入审核队列 evidence，便于后台对比规则变化前后的判定。
+ */
+export const DEDUP_RULES_VERSION = 2;
+
 function envFlag(name: string, def: boolean): boolean {
   const v = process.env[name]?.trim().toLowerCase();
   if (!v) return def;

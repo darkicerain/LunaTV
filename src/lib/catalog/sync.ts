@@ -427,13 +427,21 @@ export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): P
       if (!c.stopRequested && opts.autoEnrich !== false) {
         try {
           const { matchProfilesMissingDouban } = await import('./douban-match');
+          const { matchProfilesMissingTmdb } = await import('./tmdb-match');
           const { enrichProfiles } = await import('./enrich');
-          // 先为没有豆瓣 ID 的 tv/movie 档案做搜索相似度匹配（任务 7 的匹配算法），
-          // 再按 豆瓣 > TMDB 优先级批量充实。
+          // 先为没有豆瓣 ID 的 tv/movie 档案做搜索相似度匹配，再补 TMDB ID 匹配
+          // （§21：两个 ID 都要），最后按 豆瓣 > TMDB 优先级批量充实元数据。
           let remaining = Math.max(0, opts.autoEnrichLimit ?? 200);
           while (remaining > 0 && !c.stopRequested) {
             const step = Math.min(20, remaining);
             const m = await matchProfilesMissingDouban({ limit: step });
+            if (m.scanned === 0) break;
+            remaining -= m.scanned;
+          }
+          remaining = Math.max(0, opts.autoEnrichLimit ?? 200);
+          while (remaining > 0 && !c.stopRequested) {
+            const step = Math.min(20, remaining);
+            const m = await matchProfilesMissingTmdb({ limit: step });
             if (m.scanned === 0) break;
             remaining -= m.scanned;
           }
@@ -462,6 +470,133 @@ export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): P
 
 export function stopFullSync(): void {
   controller().stopRequested = true;
+}
+
+/* ---------------- 增量同步（§21，苹果 CMS 的 h= 参数） ---------------- */
+
+export interface IncrementalResult {
+  sourceKey: string;
+  /** 该源是否执行了增量（未做全量 / 不支持 h= 时跳过） */
+  ran: boolean;
+  pages: number;
+  ingested: number;
+  reason?: string;
+}
+
+/**
+ * 按量增量更新：对已完成全量（last_status='done'）的源，用苹果 CMS 的
+ * `h=<小时>` 参数只取最近变更的条目（苹果 CMS 还支持 t=<时间戳>，实测支持率低于 h=，
+ * 故统一用 h=，小时数由水位推算并封顶）。未做过全量的源跳过，等全量长跑覆盖。
+ * 增量不推进全量游标，只更新水位与计数。
+ */
+export async function incrementalSyncSource(
+  site: ApiSite,
+  opts: { hours?: number; maxPages?: number } = {}
+): Promise<IncrementalResult> {
+  const store = getCatalogStore();
+  if (!store) return { sourceKey: site.key, ran: false, pages: 0, ingested: 0, reason: 'catalog disabled' };
+  const cache = getCatalogCache();
+  if (cache) {
+    const ok = await cache.setNx(CAT_KEYS.syncLock(site.key), site.key, 600);
+    if (!ok) return { sourceKey: site.key, ran: false, pages: 0, ingested: 0, reason: 'locked' };
+  }
+
+  try {
+    const state: CatalogSourceState | null = await store.getSourceState(site.key);
+    if (!state || state.last_status !== 'done') {
+      return { sourceKey: site.key, ran: false, pages: 0, ingested: 0, reason: '尚未完成全量同步' };
+    }
+
+    // 小时窗口：水位至今的间隔（至少 1 小时，最多 24 小时，避免一次拉太多）
+    const since = state.watermark_ms || state.last_run_at || 0;
+    const hoursSpan = since ? Math.ceil((Date.now() - since) / 3600000) : 0;
+    const hours = Math.min(24, Math.max(1, opts.hours ?? hoursSpan ?? 24));
+
+    let supported = state.supports_h_param === 1;
+    if (state.supports_h_param === null) {
+      supported = await probeHourSupport(site);
+      state.supports_h_param = supported ? 1 : 0;
+      await store.saveSourceState(state);
+    }
+    if (!supported) {
+      return { sourceKey: site.key, ran: false, pages: 0, ingested: 0, reason: '源不支持 h= 增量参数' };
+    }
+
+    const mapping = site.categories;
+    const maxPages = opts.maxPages ?? 20;
+    let pages = 0;
+    let ingested = 0;
+    let pagecount = 1;
+    for (let page = 1; page <= Math.min(maxPages, Math.max(1, pagecount)); page++) {
+      let data: any;
+      try {
+        data = await fetchJson(`${site.api}?ac=videolist&h=${hours}&pg=${page}`);
+      } catch (err) {
+        state.last_error = `incremental pg=${page}: ${(err as Error)?.message ?? err}`;
+        await store.saveSourceState(state);
+        break;
+      }
+      const parsed = parseList(data, page);
+      pagecount = Number.isFinite(parsed.meta.pagecount) ? parsed.meta.pagecount : 1;
+      for (const it of parsed.items) {
+        try {
+          if (Array.isArray(mapping) && mapping.length > 0) {
+            const m = mapping.find(
+              (c) => (c.name && c.name === it.typeName) || (c.id && c.id === it.typeName)
+            );
+            if (!m || m.enabled === false) continue;
+          }
+          const c = candidateFromItem(site.key, it);
+          const k = kindResolverFor(site, null)(it.typeName);
+          if (k) c.kind = k;
+          const res = await store.ingest(c);
+          if (res.clusterId) ingested++;
+        } catch {
+          /* 单条失败不中断 */
+        }
+      }
+      pages++;
+      if (parsed.items.length === 0) break;
+      await sleep(DEFAULT_PAGE_DELAY_MS);
+    }
+
+    state.watermark_ms = Date.now();
+    state.last_run_at = Date.now();
+    state.last_error = null;
+    await store.saveSourceState(state);
+    await setProgress({ sourceKey: site.key, status: 'done', ingested });
+    return { sourceKey: site.key, ran: true, pages, ingested };
+  } finally {
+    if (cache) await cache.release(CAT_KEYS.syncLock(site.key), site.key);
+  }
+}
+
+/** 定时增量：对所有已完成全量的源跑一轮 h= 增量（供 /api/cron 调用） */
+export async function runIncrementalSync(
+  sites: ApiSite[],
+  opts: { maxHours?: number; maxPagesPerSource?: number } = {}
+): Promise<{ sources: IncrementalResult[]; ingested: number }> {
+  const targets = sites.filter((s) => s && typeof s.api === 'string' && s.api);
+  const out: IncrementalResult[] = [];
+  for (const site of targets) {
+    try {
+      out.push(
+        await incrementalSyncSource(site, {
+          hours: opts.maxHours,
+          maxPages: opts.maxPagesPerSource
+        })
+      );
+    } catch (err) {
+      out.push({
+        sourceKey: site.key,
+        ran: false,
+        pages: 0,
+        ingested: 0,
+        reason: (err as Error)?.message ?? String(err)
+      });
+    }
+  }
+  return { sources: out, ingested: out.reduce((s, r) => s + r.ingested, 0) };
 }
 
 export function isSyncRunning(): boolean {

@@ -49,6 +49,12 @@ interface CronStats {
       favoritesErrors: number;
       duration: number;
     };
+    catalogIncremental?: {
+      sources: number;
+      ran: number;
+      ingested: number;
+      duration: number;
+    };
   };
   memoryUsed: number;
   dbQueries: number;
@@ -395,7 +401,7 @@ async function cronJob() {
 
   // 第二组：直播频道刷新 + 播放记录和收藏刷新（并行执行）
   console.log('🔄 开始执行第二组并行任务...');
-  const [liveResult, recordsResult] = await Promise.allSettled([
+  const [liveResult, recordsResult, catalogIncrementalResult] = await Promise.allSettled([
     // 直播频道刷新
     (async () => {
       try {
@@ -446,6 +452,40 @@ async function cronJob() {
         console.error('❌ 播放记录和收藏刷新失败:', err);
         throw err;
       }
+    })(),
+
+    // 视频目录增量更新（§21）：按苹果 CMS 的 h= 参数只取最近变更条目
+    (async () => {
+      const config = await getConfig();
+      const cronConfig = config.CronConfig || DEFAULT_CRON_CONFIG;
+      if (cronConfig.enableCatalogIncremental === false) {
+        console.log('⏭️ 视频目录增量更新已关闭，跳过');
+        return { sources: 0, ran: 0, ingested: 0 };
+      }
+      console.log('🎬 视频目录增量更新...');
+      const start = Date.now();
+      const { runIncrementalSync } = await import('@/lib/catalog/sync');
+      const { getAvailableApiSites } = await import('@/lib/config');
+      const sites = await getAvailableApiSites();
+      const result = await runIncrementalSync(sites, {
+        maxHours: cronConfig.catalogIncrementalHours ?? 24
+      });
+      const duration = Date.now() - start;
+      const ran = result.sources.filter((r) => r.ran).length;
+      if (currentCronStats) {
+        currentCronStats.tasks.catalogIncremental = {
+          sources: sites.length,
+          ran,
+          ingested: result.ingested,
+          duration
+        };
+      }
+      for (const r of result.sources) {
+        if (r.ran) console.log(`✅ 增量完成 ${r.sourceKey}: ${r.pages} 页 / ${r.ingested} 条`);
+        else console.log(`⏭️ 增量跳过 ${r.sourceKey}: ${r.reason}`);
+      }
+      console.log(`✅ 视频目录增量更新完成 (耗时: ${duration}ms)`);
+      return { sources: sites.length, ran, ingested: result.ingested };
     })()
   ]);
 

@@ -148,6 +148,58 @@ describe('catalog store: ingest / resolve', () => {
     expect(profile?.member_count).toBe(1);
   });
 
+  it('判重 v2：地区/语言写法不同但归一后一致 → 加分（≥0.85）并入队', async () => {
+    // 标题归一相同、年份相差 2（无年份分）：normTitle 0.5 + 季标记 0.15 + 品类 0.05 = 0.70；
+    // 地区（大陆/中国内地）与语言（国语/汉语普通话）归一后一致，各再加 0.10/0.07 → 0.87。
+    const a = await store.ingest(
+      candidate({ title: '归一交叉作品', year: '2015', region: '大陆', language: '国语' })
+    );
+    const b = await store.ingest(
+      candidate({
+        sourceKey: 'srcB',
+        vodId: '246',
+        title: '归一交叉作品',
+        year: '2017',
+        region: '中国内地',
+        language: '汉语普通话'
+      })
+    );
+    expect(b.decision.score).toBeGreaterThanOrEqual(0.85);
+    expect(b.decision.needsReview).toBe(true);
+    const pending = await store.listReviews('pending', 10, 0);
+    const item = pending.find((r) => r.right_cluster === b.clusterId);
+    expect(item?.evidence).toContain('"region:1"');
+    expect(item?.evidence).toContain('"language:1"');
+  });
+
+  it('判重 v2：地区/语言明确冲突 → 减分到不入队', async () => {
+    // 与上一条完全相同的字段，只是地区/语言明确不同：0.70 - 0.08 - 0.05 = 0.57 < 0.62
+    await store.ingest(
+      candidate({ title: '冲突地区作品', year: '2015', region: '大陆', language: '普通话' })
+    );
+    const b = await store.ingest(
+      candidate({
+        sourceKey: 'srcB',
+        vodId: '247',
+        title: '冲突地区作品',
+        year: '2017',
+        region: '美国',
+        language: '英语'
+      })
+    );
+    expect(b.decision.needsReview).toBe(false);
+    expect(b.decision.score).toBeLessThan(0.62);
+  });
+
+  it('判重 v2：CMS 的地区/语言入库前归一', async () => {
+    const a = await store.ingest(
+      candidate({ title: '归一入库作品', year: '2021', region: '大陆', language: '国语' })
+    );
+    const p = await store.getProfile(a.clusterId);
+    expect(p?.region).toBe('中国大陆');
+    expect(p?.language).toBe('普通话');
+  });
+
   it('审核队列：入队/列出/裁决', async () => {
     const id = 'rvw_test1';
     await store.enqueueReview({

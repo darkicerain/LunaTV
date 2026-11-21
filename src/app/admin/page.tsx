@@ -415,6 +415,10 @@ interface CronConfig {
   onlyRefreshRecent: boolean;
   recentDays: number;
   onlyRefreshOngoing: boolean;
+  /** 视频目录增量更新（按苹果 CMS 的 h= 参数只取最近变更条目） */
+  enableCatalogIncremental: boolean;
+  /** 增量更新的最大小时窗口 */
+  catalogIncrementalHours: number;
 }
 
 // 视频源数据类型
@@ -5327,6 +5331,10 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
         onlyRefreshRecent: config.CronConfig.onlyRefreshRecent ?? DEFAULT_CRON_CONFIG.onlyRefreshRecent,
         recentDays: config.CronConfig.recentDays ?? DEFAULT_CRON_CONFIG.recentDays,
         onlyRefreshOngoing: config.CronConfig.onlyRefreshOngoing ?? DEFAULT_CRON_CONFIG.onlyRefreshOngoing,
+        enableCatalogIncremental:
+          config.CronConfig.enableCatalogIncremental ?? DEFAULT_CRON_CONFIG.enableCatalogIncremental,
+        catalogIncrementalHours:
+          config.CronConfig.catalogIncrementalHours ?? DEFAULT_CRON_CONFIG.catalogIncrementalHours,
       });
     }
   }, [config]);
@@ -5999,6 +6007,61 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
             跳过已完结的剧集，只更新正在连载的内容，大幅减少不必要的请求。
           </p>
         </div>
+
+        {/* 视频目录增量更新 */}
+        <div className='mb-4'>
+          <label className='flex items-center justify-between text-sm font-medium text-gray-700 dark:text-gray-300'>
+            <span>视频目录增量更新</span>
+            <button
+              type='button'
+              onClick={() =>
+                setCronSettings((prev) => ({
+                  ...prev,
+                  enableCatalogIncremental: !prev.enableCatalogIncremental,
+                }))
+              }
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+                cronSettings.enableCatalogIncremental
+                  ? 'bg-green-600'
+                  : 'bg-gray-300 dark:bg-gray-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-200 ${
+                  cronSettings.enableCatalogIncremental ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </label>
+          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+            每次 Cron 触发时，对已完成全量同步的视频源按苹果 CMS 的 h= 参数只拉取最近变更的条目，
+            用于持续更新集数/新增内容。未做过全量同步或不支持该参数的源会自动跳过。
+          </p>
+        </div>
+
+        {cronSettings.enableCatalogIncremental && (
+          <div className='mb-4 ml-4'>
+            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+              增量更新最大小时窗口
+            </label>
+            <input
+              type='number'
+              min={1}
+              max={168}
+              value={cronSettings.catalogIncrementalHours}
+              onChange={(e) =>
+                setCronSettings((prev) => ({
+                  ...prev,
+                  catalogIncrementalHours: Number(e.target.value),
+                }))
+              }
+              className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+            />
+            <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+              按上次同步水位自动缩短窗口，此值为上限；调小可减少每次请求量，调大可避免漏掉更新。
+            </p>
+          </div>
+        )}
       </div>
 
       {/* 搜索接口可拉取最大页数 */}
