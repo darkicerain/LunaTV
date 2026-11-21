@@ -892,7 +892,8 @@ function MetaTaskPanel({ onError }: { onError: (e: unknown) => void }) {
           </div>
         )}
         <div>
-          未命中的档案会进入 30 天冷却期，重复启动可向后续扫描；评分写入 catalog_external_ids，前台按 豆瓣 &gt; TMDB 展示。
+          未命中的档案会进入 30 天冷却期，重复启动会从未处理的档案继续扫描；评分写入
+          catalog_external_ids，前台按 豆瓣 &gt; TMDB 展示。
         </div>
       </div>
     </div>
