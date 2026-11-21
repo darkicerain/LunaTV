@@ -56,6 +56,8 @@ module.exports = (phase) => {
     images: {
       // 禁用 Next.js 图片优化（代理图片不兼容）
       unoptimized: true,
+      // 组件里用到 75（卡片）与 100（HeroBanner/ImageViewer），需登记白名单，否则每张图都会告警
+      qualities: [75, 100],
       remotePatterns: [
         {
           protocol: 'https',

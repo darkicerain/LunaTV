@@ -4,7 +4,8 @@
 /**
  * 本地目录检索面板（/browse 的"影视资源"Tab，CATALOG_DECISIONS §16 D3/C1）
  * 基于本地目录索引 /api/catalog/search?mode=catalog，
- * 支持按标题/演员/导演/标签/年份筛选（数据来自 catalog_people/catalog_tags），
+ * 关键词已覆盖标题/演员/导演（人物写入 catalog_people 并被 q 检索），
+ * 面板只提供标签输入与分类/年份/地区/语言的点击筛选（数据来自 catalog_tags 等）。
  * 顶部关键词来自页面级搜索框（query prop）。
  */
 
@@ -41,6 +42,9 @@ interface SuggestItem {
   count: number;
 }
 
+/** 筛选项默认展示数量，超出部分折叠 */
+const FACET_VISIBLE = 14;
+
 interface FacetGroup {
   typeNames: SuggestItem[];
   years: SuggestItem[];
@@ -57,8 +61,6 @@ export default function CatalogSearchPanel({
   /** 品类（来自 URL ?kind=） */
   kind: string;
 }) {
-  const [actor, setActor] = useState('');
-  const [director, setDirector] = useState('');
   const [tag, setTag] = useState('');
   const [year, setYear] = useState('');
   // 点击筛选（§19）：分类/年份/地区/语言
@@ -74,9 +76,11 @@ export default function CatalogSearchPanel({
   const abortRef = useRef<AbortController | null>(null);
 
   // 补全下拉
-  const [suggestType, setSuggestType] = useState<'actor' | 'director' | 'tag' | null>(null);
+  const [suggestType, setSuggestType] = useState<'tag' | null>(null);
   const [suggestText, setSuggestText] = useState('');
   const [suggests, setSuggests] = useState<SuggestItem[]>([]);
+  // 筛选项折叠状态（按分组标题）
+  const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
 
   const pageSize = 24;
 
@@ -85,8 +89,6 @@ export default function CatalogSearchPanel({
       const sp = new URLSearchParams();
       if (kind) sp.set('kind', kind);
       if (query.trim()) sp.set('q', query.trim());
-      if (actor) sp.set('actor', actor);
-      if (director) sp.set('director', director);
       if (tag) sp.set('tag', tag);
       if (year) sp.set('year', year);
       if (typeName) sp.set('type_name', typeName);
@@ -97,7 +99,7 @@ export default function CatalogSearchPanel({
       sp.set('offset', String(off));
       return `/api/catalog/search?${sp.toString()}`;
     },
-    [kind, query, actor, director, tag, year, typeName, region, language]
+    [kind, query, tag, year, typeName, region, language]
   );
 
   const load = useCallback(
@@ -178,10 +180,6 @@ export default function CatalogSearchPanel({
   }, [results]);
 
   const activeChips: Array<{ label: string; onClear: () => void }> = [];
-  if (actor)
-    activeChips.push({ label: `演员: ${actor}`, onClear: () => setActor('') });
-  if (director)
-    activeChips.push({ label: `导演: ${director}`, onClear: () => setDirector('') });
   if (tag)
     activeChips.push({ label: `标签: ${tag}`, onClear: () => setTag('') });
   if (year)
@@ -229,94 +227,111 @@ export default function CatalogSearchPanel({
         ))}
       </div>
 
-      {/* 演员/导演/标签/年份筛选 */}
-      <div className="flex flex-wrap gap-2 mb-3">
-        {(['actor', 'director', 'tag'] as const).map((t) => (
-          <div key={t} className="relative">
-            <input
-              value={t === 'actor' ? actor : t === 'director' ? director : tag}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (t === 'actor') setActor(v);
-                else if (t === 'director') setDirector(v);
-                else setTag(v);
-                setSuggestType(t);
-                setSuggestText(v);
-              }}
-              onFocus={() => {
-                setSuggestType(t);
-                setSuggestText(
-                  t === 'actor' ? actor : t === 'director' ? director : tag
-                );
-              }}
-              placeholder={t === 'actor' ? '演员' : t === 'director' ? '导演' : '标签'}
-              className="w-32 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
-            />
-            {suggestType === t && suggests.length > 0 && (
-              <div className="absolute z-20 mt-1 w-56 max-h-64 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg">
-                {suggests.map((s) => (
-                  <button
-                    key={s.name}
-                    className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200"
-                    onClick={() => {
-                      if (t === 'actor') setActor(s.name);
-                      else if (t === 'director') setDirector(s.name);
-                      else setTag(s.name);
-                      setSuggests([]);
-                      setSuggestType(null);
-                    }}
-                  >
-                    {s.name}
-                    <span className="ml-2 text-xs text-gray-400">{s.count}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
+      {/* 标签 / 年份输入（演员、导演已由顶部关键词统一检索） */}
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <div className="relative">
+          <input
+            value={tag}
+            onChange={(e) => {
+              setTag(e.target.value);
+              setSuggestType('tag');
+              setSuggestText(e.target.value);
+            }}
+            onFocus={() => {
+              setSuggestType('tag');
+              setSuggestText(tag);
+            }}
+            placeholder="标签"
+            className="w-40 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+          />
+          {suggestType === 'tag' && suggests.length > 0 && (
+            <div className="absolute z-20 mt-1 w-56 max-h-64 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg">
+              {suggests.map((s) => (
+                <button
+                  key={s.name}
+                  className="w-full text-left px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200"
+                  onClick={() => {
+                    setTag(s.name);
+                    setSuggests([]);
+                    setSuggestType(null);
+                  }}
+                >
+                  {s.name}
+                  <span className="ml-2 text-xs text-gray-400">{s.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <input
           value={year}
           onChange={(e) => setYear(e.target.value.replace(/\D/g, ''))}
           placeholder="年份"
           inputMode="numeric"
-          className="w-20 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
+          className="w-24 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
         />
       </div>
 
       {/* 点击筛选：当前上下文下的分类/年份/地区/语言（§19） */}
       {facetRows.length > 0 && (
-        <div className="mb-4 space-y-2">
-          {facetRows.map((row) => (
-            <div key={row.title} className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0 w-10">
-                {row.title}
-              </span>
-              <button
-                onClick={() => row.onPick('')}
-                className={`px-2 py-0.5 rounded-full text-xs transition-colors ${
-                  row.value === ''
-                    ? 'bg-green-600 text-white'
-                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'
-                }`}
-              >
-                全部
-              </button>
-              {row.items.slice(0, 24).map((it) => (
+        <div className="mb-4 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-900/40 p-3 space-y-2.5">
+          {facetRows.map((row) => {
+            const expanded = expandedRows.has(row.title);
+            const shown = expanded ? row.items : row.items.slice(0, FACET_VISIBLE);
+            return (
+              <div key={row.title} className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium text-gray-500 dark:text-gray-400 shrink-0 w-10">
+                  {row.title}
+                </span>
                 <button
-                  key={it.name}
-                  onClick={() => row.onPick(it.name)}
-                  className={`px-2 py-0.5 rounded-full text-xs transition-colors ${
-                    row.value === it.name
+                  onClick={() => row.onPick('')}
+                  className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
+                    row.value === ''
                       ? 'bg-green-600 text-white'
-                      : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'
+                      : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 dark:hover:bg-gray-700'
                   }`}
                 >
-                  {it.name}
-                  <span className="ml-1 opacity-60">{it.count}</span>
+                  全部
                 </button>
-              ))}
-            </div>
-          ))}
+                {shown.map((it) => (
+                  <button
+                    key={it.name}
+                    onClick={() => row.onPick(it.name)}
+                    title={`${it.count} 部`}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
+                      row.value === it.name
+                        ? 'bg-green-600 text-white'
+                        : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 dark:hover:bg-gray-700'
+                    }`}
+                  >
+                    {it.name}
+                    <span
+                      className={`text-[10px] tabular-nums ${
+                        row.value === it.name ? 'text-white/70' : 'text-gray-400 dark:text-gray-500'
+                      }`}
+                    >
+                      {it.count}
+                    </span>
+                  </button>
+                ))}
+                {row.items.length > FACET_VISIBLE && (
+                  <button
+                    onClick={() =>
+                      setExpandedRows((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(row.title)) next.delete(row.title);
+                        else next.add(row.title);
+                        return next;
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-full text-xs text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-900/30 transition-colors"
+                  >
+                    {expanded ? '收起' : `展开其他 ${row.items.length - FACET_VISIBLE} 项`}
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

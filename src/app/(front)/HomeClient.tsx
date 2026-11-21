@@ -195,6 +195,8 @@ function HomeClient({ initialConfig }: {
     data: homeData,
     isLoading: homeLoading,
     isFetching: homeFetching,
+    pending: homePending,
+    nothingReady,
     errors: homeErrors,
     refetch: refetchHomeData,
   } = useHomePageQueries(stableConfig);
@@ -385,11 +387,14 @@ function HomeClient({ initialConfig }: {
     return !(window as any).RUNTIME_CONFIG?.DISABLE_HERO_TRAILER;
   }, []); // Empty deps - only read once on mount
 
-  // 🚀 计算 loading 状态：使用 TanStack Query 的 isLoading 状态
-  // isLoading = 任何查询正在首次加载（没有缓存数据）
-  // 这确保用户看到的是完整加载好的页面，而不是部分内容逐渐出现
-  // 参考 TanStack Query 官方文档 useQueries combine 示例
-  const loading = homeLoading;
+  // 🚀 逐块 loading：先到的数据先渲染。各区块在自身数据为空时显示骨架屏，
+  // 不再因为某个较慢的数据源而让整页等待（此前首屏要等最慢的那个请求）
+  const loading = homePending.hotMovies;
+  const loadingTv = homePending.hotTvShows;
+  const loadingVariety = homePending.hotVarietyShows;
+  // 「新番放送」区块的数据来自番剧日历
+  const loadingBangumi = homePending.bangumiCalendar;
+  const loadingShortDramas = homePending.hotShortDramas;
 
   // 🚀 Web Worker引用
   const workerRef = useRef<Worker | null>(null);
@@ -812,7 +817,7 @@ function HomeClient({ initialConfig }: {
   // 🔥 Show cinematic loading screen while data is being fetched
   // This ensures users see the beautiful loading animation instead of skeleton screens
   // 🔥 Use overlay instead of unmounting to prevent component remount issues
-  const showCinematicLoading = loading;
+  const showCinematicLoading = nothingReady;
 
   return (
     <PageLayout>
@@ -1481,7 +1486,7 @@ function HomeClient({ initialConfig }: {
                   </Link>
                 </div>
                 <ScrollableRow enableVirtualization={true}>
-                  {loading
+                  {loadingTv
                     ? // 加载状态显示灰色占位数据
                     Array.from({ length: 8 }).map((_, index) => (
                       <SkeletonCard key={index} />
@@ -1524,7 +1529,7 @@ function HomeClient({ initialConfig }: {
                   </Link>
                 </div>
                 <ScrollableRow enableVirtualization={true}>
-                  {loading
+                  {loadingBangumi
                     ? // 加载状态显示灰色占位数据
                     Array.from({ length: 8 }).map((_, index) => (
                       <SkeletonCard key={index} />
@@ -1574,7 +1579,7 @@ function HomeClient({ initialConfig }: {
                   </Link>
                 </div>
                 <ScrollableRow enableVirtualization={true}>
-                  {loading
+                  {loadingVariety
                     ? // 加载状态显示灰色占位数据
                     Array.from({ length: 8 }).map((_, index) => (
                       <SkeletonCard key={index} />
@@ -1617,7 +1622,7 @@ function HomeClient({ initialConfig }: {
                   </Link>
                 </div>
                 <ScrollableRow enableVirtualization={true}>
-                  {loading
+                  {loadingShortDramas
                     ? // 加载状态显示灰色占位数据
                     Array.from({ length: 8 }).map((_, index) => (
                       <SkeletonCard key={index} />

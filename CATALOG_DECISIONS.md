@@ -410,3 +410,18 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 运行侧实测（元数据任务 limit=100 / 1000 各跑一轮，全量同步同时在跑）：`catalog_external_ids` 由「douban 8033 行 / rating 1 行、tmdb 0 行」增长到「douban 8128 行 / rating 126 行、tmdb 786 行（rating 112）、imdb 123 行」，`match_attempted_at` 打点 2300 条 —— 三类数据（douban id、tmdb id、rating）都在持续产生。抽样校验：庆余年第二季 douban 34937650 rating 7.3/380617 票、蜘蛛侠：崭新之日 tmdb rating 8.457/7012 票。
 接口与前台：`/api/catalog/search?q=庆余年` 的 `catalog_meta.doubanScore=7.3`、`?q=蜘蛛侠` 的 `tmdbScore=8.457`；浏览器实测 /browse 卡片徽章出现「豆瓣 7.3」「豆瓣 7.9」（庆余年第一季此前只有 CMS 的 douban id 而无评分，经元数据阶段补齐），后台「同步控制 → 元数据同步（豆瓣 / TMDB）」面板显示运行中状态与三阶段统计。
 注意：`runMetaPass` 的三阶段是顺序执行，豆瓣匹配阶段按豆瓣接口限流（每条 500ms）较慢，`GET /api/catalog/meta` 的 stats 原先要整轮结束才更新；已加 `onProgress` 回调，每批（200 条）结束即刷新面板统计。
+
+---
+
+## 24. 首屏与导航渲染提速、卡片左上角多余「0」、搜索页筛选区精简
+
+| # | 决策 | 依据 |
+|---|---|---|
+| Q1 | 卡片左上角恒为「0」的黑色角标是纯渲染 bug：`VideoCard.tsx` 的集数徽章条件写成 `{actualEpisodes && actualEpisodes > 1 && (...)}`，`episodes === 0` 时 `&&` 短路返回数字 `0` 本身，被 React 当作文本节点渲染进徽章列容器。改为 `{actualEpisodes > 1 && ...}` | 首页 / /browse 传入 `episodes={0}`（聚合目录结果没有集数）时所有卡片都显示「0」。DOM 实测：`<div class="absolute top-2 left-2 ...">0<div>2026</div>…`。修复后 24 个徽章列 0 个含「0」 |
+| Q2 | 收藏/提醒状态查询改为复用整份列表缓存：`useIsFavoritedQuery` / `useIsRemindedQuery` 不再各自 `queryKey: ['favorites','check',source,id]` + `fetch('/api/favorites')`，而是复用 `favoritesQueryOptions` / `remindersQueryOptions`（同一 key）+ `select` 本地判定 `!!data[source+id]` | 首页 30+ 张卡片 → 34 次 `/api/favorites`（累计耗时 235s）+ 11 次 `/api/reminders`，服务端单次 60ms，串起来成为首屏最长的请求链。实测改后首页整轮只剩 2 次 /api/favorites、1 次 /api/reminders；`/douban` 页 2 次；`useToggleFavoriteMutation` 的乐观更新与 `invalidateQueries(['favorites'])` 仍按同一 key 生效，实测收藏/取消收藏状态即时更新 |
+| Q3 | 首页逐块渲染：`useHomePageQueries` 的 combine 额外返回 `pending`（各区块自身是否仍无数据）和 `nothingReady`（所有数据源都还没数据），`HomeClient` 的整屏 Cinematic 遮罩改用 `nothingReady`，每个 row 用各自的 `loadingXxx` 决定骨架屏 | 原先 `isLoading = results.some(...)` 且 `showCinematicLoading = loading`：任一数据源（豆瓣热门、番剧日历、短剧）慢 → 整页只有加载动画。实测遮罩存在 ~7s；改后 ~2.2s 即撤除，各区块独立骨架 |
+| Q4 | `next.config.js` 的 `images` 增加 `qualities: [75, 100]` | 卡片用 `quality={75}`、`HeroBanner`/`ImageViewer` 用 `quality={100}`，白名单里只有 75 → 每张 100 的图都打一条 Next 警告（dev 下刷屏，且 quality 会回退默认值） |
+| Q5 | 影视搜索页（`CatalogSearchPanel`）移除「演员」「导演」输入框，只保留「标签」输入与点击式筛选；筛选按钮加边框/间距与计数分隔，超过 14 项折叠为「展开其他 N 项」 | §19 已让顶部关键词同时检索 `catalog_people`，两个输入框与关键词功能重复（用户反馈「演员导演输入框已经无用」）；原先按钮文本是「国产剧2」这类名称与计数粘连的样式 |
+
+验证：`npx tsc --noEmit` 0 error；`npx jest` 11 suites / 92 tests 全过；改动文件 eslint 0 error（仅既有 warning）。
+浏览器实测：首页 `/api/favorites` 由 34 次降到 2 次；整屏加载遮罩由 ~7s 降到 ~2.2s；/browse 影视资源页输入框只剩搜索框 + 标签 + 年份（演员/导演已移除），24 个卡片徽章列无「0」；筛选区显示为带边框胶囊 + 独立计数 + 「展开其他 26 项」。

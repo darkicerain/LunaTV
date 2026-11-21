@@ -136,23 +136,11 @@ export function useIsFavoritedQuery(
   id: string,
   options?: { enabled?: boolean }
 ) {
+  // 复用整份收藏列表缓存做本地判定：卡片列表里每张卡都会调用本 hook，
+  // 若各自 fetch 会造成 N 次 /api/favorites 请求（首屏最慢的一类请求）。
   return useQuery({
-    queryKey: ['favorites', 'check', source, id] as const,
-    queryFn: async () => {
-      const response = await fetch('/api/favorites');
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch favorites: ${response.status}`);
-      }
-
-      const data = await response.json() as Record<string, Favorite>;
-      const key = `${source}+${id}`;
-
-      return !!data[key];
-    },
-    staleTime: 5 * 60 * 1000,
-    gcTime: 10 * 60 * 1000,
-    retry: 1,
+    ...favoritesQueryOptions,
+    select: (data: Record<string, Favorite>) => Boolean(data[`${source}+${id}`]),
     enabled: options?.enabled,
   });
 }

@@ -140,23 +140,10 @@ export function useIsRemindedQuery(
   id: string,
   options?: { enabled?: boolean }
 ) {
+  // 同 useIsFavoritedQuery：复用整份提醒列表缓存，避免卡片列表按张数重复请求 /api/reminders
   return useQuery({
-    queryKey: ['reminders', 'check', source, id] as const,
-    queryFn: async () => {
-      const response = await fetch('/api/reminders');
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch reminders: ${response.status}`);
-      }
-
-      const data = await response.json() as Record<string, Reminder>;
-      const key = `${source}+${id}`;
-
-      return !!data[key];
-    },
-    staleTime: 5 * 60 * 1000,
-    gcTime: 10 * 60 * 1000,
-    retry: 1,
+    ...remindersQueryOptions,
+    select: (data: Record<string, Reminder>) => Boolean(data[`${source}+${id}`]),
     enabled: options?.enabled,
   });
 }

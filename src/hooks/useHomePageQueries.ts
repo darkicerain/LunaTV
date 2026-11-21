@@ -66,6 +66,17 @@ export interface HomePageQueriesResult {
   data: HomePageData;
   isLoading: boolean;
   isFetching: boolean;
+  /** 各区块是否仍无数据（用于逐块骨架屏，替代整页等待） */
+  pending: {
+    hotMovies: boolean;
+    hotTvShows: boolean;
+    hotVarietyShows: boolean;
+    /** 「新番放送」区块使用番剧日历数据 */
+    bangumiCalendar: boolean;
+    hotShortDramas: boolean;
+  };
+  /** 所有数据源都还没有数据，此时才显示整屏加载动画 */
+  nothingReady: boolean;
   errors: Error[];
   hasError: boolean;
   refetch: () => void;
@@ -150,6 +161,19 @@ export function useHomePageQueries(config?: HomePageConfig): HomePageQueriesResu
     const isLoading = results.some((r) => r.isLoading);
     const isFetching = results.some((r) => r.isFetching);
 
+    // 逐块加载状态：让先到的数据先渲染，不必等所有数据源都返回
+    const pending = {
+      hotMovies: moviesResult.isLoading && data.hotMovies.length === 0,
+      hotTvShows: tvResult.isLoading && data.hotTvShows.length === 0,
+      hotVarietyShows: varietyResult.isLoading && data.hotVarietyShows.length === 0,
+      hotAnime: animeResult.isLoading && data.hotAnime.length === 0,
+      bangumiCalendar: bangumiResult.isLoading && data.bangumiCalendar.length === 0,
+      hotShortDramas: shortDramasResult.isLoading && data.hotShortDramas.length === 0,
+    };
+    // 所有数据源都还没有数据时才需要整屏加载动画
+    const nothingReady =
+      isLoading && Object.values(data).every((list) => list.length === 0);
+
     // 聚合错误
     const errors = results
       .filter((r) => r.error)
@@ -165,6 +189,8 @@ export function useHomePageQueries(config?: HomePageConfig): HomePageQueriesResu
       data,
       isLoading,
       isFetching,
+      pending,
+      nothingReady,
       errors,
       hasError,
       refetch,
