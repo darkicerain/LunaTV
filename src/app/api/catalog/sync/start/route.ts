@@ -9,8 +9,8 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 /**
- * POST /api/catalog/sync/start  { sources?: string[], pageDelayMs?: number }
- * 启动 Tier B/C 全量同步（后台长跑，一次调用持续到全部完成）。
+ * POST /api/catalog/sync/start  { sources?: string[], pageDelayMs?: number, concurrency?: number }
+ * 启动 Tier B/C 全量同步（后台长跑，一次调用持续到全部完成；源之间并发执行）。
  * DELETE /api/catalog/sync/start 请求优雅停止（同一路径，避免额外路由）。
  */
 export async function POST(request: NextRequest) {
@@ -24,6 +24,9 @@ export async function POST(request: NextRequest) {
   const pageDelayMs = Number.isFinite(Number(body.pageDelayMs))
     ? Math.max(Number(body.pageDelayMs), 0)
     : undefined;
+  const concurrency = Number.isFinite(Number(body.concurrency)) && Number(body.concurrency) > 0
+    ? Number(body.concurrency)
+    : undefined;
 
   if (isSyncRunning()) {
     return NextResponse.json(
@@ -35,7 +38,7 @@ export async function POST(request: NextRequest) {
   const sites = await getAvailableApiSites();
   if (sites.length === 0) return NextResponse.json({ error: '无可用源' }, { status: 400 });
 
-  const started = await startFullSync(sites, { sources, pageDelayMs });
+  const started = await startFullSync(sites, { sources, pageDelayMs, concurrency });
   return NextResponse.json({
     started,
     sources: sources ?? sites.map((s) => s.key),

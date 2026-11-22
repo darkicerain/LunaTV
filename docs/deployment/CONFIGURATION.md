@@ -164,6 +164,7 @@ CATALOG_CACHE_URL=redis://:luna-devcache-xxxx@127.0.0.1:6666
 | `NEXT_PUBLIC_DOUBAN_IMAGE_PROXY`    | 自定义图片代理       | 空          | URL prefix                |
 | `NEXT_PUBLIC_DISABLE_YELLOW_FILTER` | 关闭色情内容过滤     | `false`     | `true` / `false`          |
 | `NEXT_PUBLIC_FLUID_SEARCH`          | 流式搜索输出         | `true`      | `true` / `false`          |
+| `CATALOG_SYNC_CONCURRENCY`          | 视频目录同步的源间并发数 | `4`      | `1-8`（后台「视频目录 / 同步控制」也可按次指定） |
 | `DISABLE_HERO_TRAILER`              | 禁用首页预告片       | `false`     | `true` / `false`          |
 | `DISABLE_SSRF_PROTECTION`           | 禁用 SSRF 防护       | `false`     | `true` / `false`          |
 

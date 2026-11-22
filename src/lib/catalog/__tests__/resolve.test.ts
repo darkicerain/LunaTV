@@ -458,6 +458,26 @@ describe('catalog store: ingest / resolve', () => {
     expect(outer.b).toMatch(/^pl_/);
   });
 
+  it('runInTransaction：并发调用互不干扰（不能并进对方的事务），失败只回滚自己那批', async () => {
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    // A 故意在事务里让出事件循环后失败；B 是并发的另一批写入。
+    // 若实现按「实例上的计数器」判断嵌套，B 会被并进 A 的事务，跟着一起回滚。
+    const pA = store.runInTransaction(async () => {
+      await store.ingest(candidate({ sourceKey: 'srcE', vodId: '9101', title: '并发失败作品', year: '2014' }));
+      await tick();
+      throw new Error('boom');
+    });
+    const pB = store.runInTransaction(async () => {
+      await tick();
+      return store.ingest(candidate({ sourceKey: 'srcF', vodId: '9102', title: '并发成功作品', year: '2013' }));
+    });
+    const [ra, rb] = await Promise.all([pA.catch((e) => e), pB]);
+    expect(String(ra?.message)).toBe('boom');
+    expect(await store.getMember('srcE', '9101')).toBeNull();
+    expect(await store.getMember('srcF', '9102')).not.toBeNull();
+    expect((rb as { clusterId: string }).clusterId).toMatch(/^pl_/);
+  });
+
   it('decayMembers：长期未见的成员 → stale → dead，档案计数同步下降', async () => {
     const a = await store.ingest(candidate({ title: '衰减测试片', year: '2019' }));
     const b = await store.ingest(

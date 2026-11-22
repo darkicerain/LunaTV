@@ -705,6 +705,7 @@ function ProfilesTab({ onError }: { onError: (e: unknown) => void }) {
 function SyncTab({ onError }: { onError: (e: unknown) => void }) {
   const [status, setStatus] = useState<any>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [concurrency, setConcurrency] = useState('4');
   const [reclassifying, setReclassifying] = useState(false);
   const [reclassifyMsg, setReclassifyMsg] = useState('');
 
@@ -723,7 +724,10 @@ function SyncTab({ onError }: { onError: (e: unknown) => void }) {
   const start = () =>
     api('/api/catalog/sync/start', {
       method: 'POST',
-      body: JSON.stringify({ sources: selected.length ? selected : undefined })
+      body: JSON.stringify({
+        sources: selected.length ? selected : undefined,
+        concurrency: Number(concurrency) > 0 ? Number(concurrency) : undefined
+      })
     }).then(load).catch((e) => {
       if (String(e?.message) === 'already-running') return;
       onError(e);
@@ -772,6 +776,14 @@ function SyncTab({ onError }: { onError: (e: unknown) => void }) {
         <button onClick={stop} disabled={!status.running} className="px-3 py-1.5 rounded bg-gray-200 dark:bg-gray-800 disabled:opacity-50 flex items-center gap-1">
           <Square className="h-4 w-4" />停止
         </button>
+        <label className="flex items-center gap-1 text-xs text-gray-500" title="同时同步的源数量（每个源内部仍是串行分页 + 页间限速）。上限 8，也可用 CATALOG_SYNC_CONCURRENCY 设置默认值">
+          源并发
+          <input
+            value={concurrency}
+            onChange={(e) => setConcurrency(e.target.value.replace(/[^0-9]/g, ''))}
+            className="w-12 text-sm p-1 rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900"
+          />
+        </label>
         <button onClick={load} className="p-1.5 text-gray-400 hover:text-gray-900 dark:hover:text-gray-100">
           <RefreshCw className="h-4 w-4" />
         </button>

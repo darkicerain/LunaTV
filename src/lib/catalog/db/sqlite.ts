@@ -6,6 +6,7 @@
  * 构建阶段使用 :memory:、WAL、进程退出时关闭连接。
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -159,11 +160,15 @@ function toSearchHit(
 export class SqliteCatalogStore implements IMCatalogStoreApi {
   readonly dialect = 'sqlite';
 
+  /** 记录「当前调用链」已在事务中的层数（见 runInTransaction） */
+  private static readonly txDepthStore = new AsyncLocalStorage<number>();
+
   private db: DatabaseSyncLike;
   private dbPath: string;
-  /** runInTransaction 的嵌套深度，>0 表示当前处于事务中 */
-  private txDepth = 0;
+  /** SAVEPOINT 名称的序号，避免同一调用链里嵌套重名 */
   private txSeq = 0;
+  /** 顶层事务的互斥队列：一个连接上同一时刻只能有一个事务 */
+  private txQueue: Promise<void> = Promise.resolve();
 
   constructor(dbPath: string) {
     // node:sqlite 延迟到运行时加载：
@@ -1247,33 +1252,52 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   /**
    * 把一批写入包进一个事务：同步逐条 ingest() 时，每条都要单独 fsync + WAL 帧提交，
    * 按页（≤30 条）批量提交可显著降低写放大（CATALOG_DECISIONS §27）。
-   * 嵌套调用用 SAVEPOINT，因此可以在已有事务里安全复用。
+   *
+   * 一个连接上同一时刻只能有一个事务，而源间并发会有多个调用方同时申请：
+   * - 顶层申请（当前调用链不在事务里）按 Promise 队列互斥，逐个进入；
+   * - 同一调用链里的嵌套申请走 SAVEPOINT，不会等待、也不会提前提交。
+   * 「当前调用链是否在事务里」用 AsyncLocalStorage 记录，不能用实例上的计数器 ——
+   * 否则并发的一方会被误判成另一方的嵌套调用，被并进别人的事务。
    */
   async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.txDepth > 0) {
-      const sp = `sp_${this.txDepth}_${(this.txSeq = (this.txSeq + 1) % 1e6)}`;
-      this.db.exec(`SAVEPOINT ${sp}`);
-      this.txDepth++;
-      try {
-        const r = await fn();
-        this.db.exec(`RELEASE ${sp}`);
-        return r;
-      } catch (err) {
-        try {
-          this.db.exec(`ROLLBACK TO ${sp}`);
-          this.db.exec(`RELEASE ${sp}`);
-        } catch {
-          /* 回滚失败不掩盖原始错误 */
-        }
-        throw err;
-      } finally {
-        this.txDepth--;
-      }
-    }
-    this.db.exec('BEGIN IMMEDIATE');
-    this.txDepth++;
+    const depth = SqliteCatalogStore.txDepthStore.getStore() ?? 0;
+    if (depth > 0) return this.withSavepoint(depth, fn);
+
+    const prev = this.txQueue;
+    let release!: () => void;
+    this.txQueue = new Promise<void>((r) => {
+      release = r;
+    });
+    await prev;
     try {
-      const r = await fn();
+      return await this.withBegin(fn);
+    } finally {
+      release();
+    }
+  }
+
+  private async withSavepoint<T>(depth: number, fn: () => Promise<T>): Promise<T> {
+    const sp = `sp_${depth}_${(this.txSeq = (this.txSeq + 1) % 1e6)}`;
+    this.db.exec(`SAVEPOINT ${sp}`);
+    try {
+      const r = await SqliteCatalogStore.txDepthStore.run(depth + 1, fn);
+      this.db.exec(`RELEASE ${sp}`);
+      return r;
+    } catch (err) {
+      try {
+        this.db.exec(`ROLLBACK TO ${sp}`);
+        this.db.exec(`RELEASE ${sp}`);
+      } catch {
+        /* 回滚失败不掩盖原始错误 */
+      }
+      throw err;
+    }
+  }
+
+  private async withBegin<T>(fn: () => Promise<T>): Promise<T> {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const r = await SqliteCatalogStore.txDepthStore.run(1, fn);
       this.db.exec('COMMIT');
       return r;
     } catch (err) {
@@ -1283,8 +1307,6 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         /* 回滚失败不掩盖原始错误 */
       }
       throw err;
-    } finally {
-      this.txDepth--;
     }
   }
 

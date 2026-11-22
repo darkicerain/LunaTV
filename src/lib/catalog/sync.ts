@@ -1,8 +1,9 @@
 /* eslint-disable no-console */
 /**
  * Tier B/C 全量同步引擎（CATALOG_DESIGN.md §5 Tier C，决策 3c 不设上限）
- * - 一次启动、后台长跑；进程内循环按源分页遍历，游标持久化在 catalog_source_state，可断点续跑
- * - 只同步列表元数据（不逐条抓详情）；按源串行 + 页间限速；失败指数退避 2s→4s→8s，连续失败暂停该源
+ * - 一次启动、后台长跑；游标持久化在 catalog_source_state，可断点续跑
+ * - 只同步列表元数据（不逐条抓详情）；**源之间并发**（默认 4，见 §28），每个源内部仍是串行分页 + 页间限速；
+ *   失败指数退避 2s→4s→8s，连续失败暂停该源
  * - 每轮全量完成后打 watermark，之后支持 h= 增量；成员衰减 stale/dead
  */
 
@@ -17,6 +18,9 @@ import type { CatalogSourceState, IngestCandidate } from './types';
 
 const PAGE_TIMEOUT_MS = 15000;
 const DEFAULT_PAGE_DELAY_MS = 400;
+/** 源之间默认并发数（可用 CATALOG_SYNC_CONCURRENCY 或启动接口 concurrency 覆盖） */
+const DEFAULT_SOURCE_CONCURRENCY = 4;
+const MAX_SOURCE_CONCURRENCY = 8;
 const MAX_RETRY = 3;
 /** 同一轮长跑里，源连续多少轮零进展（每页都失败）就跳过该源 */
 const MAX_STALLED_ROUNDS = 2;
@@ -57,6 +61,11 @@ function stripHtml(v: unknown): string | undefined {
 export interface SyncOptions {
   /** 每页间隔（毫秒），默认 400 */
   pageDelayMs?: number;
+  /**
+   * 源之间并发数，默认 `min(4, 源数)`，上限 8（也可用 `CATALOG_SYNC_CONCURRENCY` 设置默认值）。
+   * 每源本就有独立 KV 锁与独立游标，并发只是同时跑多个源；页内写入仍按页串行提交。
+   */
+  concurrency?: number;
   /** 只同步这些源 */
   sources?: string[];
   /** 全量同步结束后自动充实 tv/movie 档案的豆瓣/TMDB 元数据（任务 7），默认开启 */
@@ -444,7 +453,27 @@ async function decaySourceMembers(sourceKey: string): Promise<void> {
   }
 }
 
-/** 后台长跑：按可用源轮转，直到全部 done 或请求停止 */
+/** 一轮（一个批次）每个源最多处理的页数 */
+const PAGES_PER_ROUND = 20;
+
+/** 解析源间并发数：显式参数 > CATALOG_SYNC_CONCURRENCY > 默认值；不超过源数与上限 */
+function resolveSourceConcurrency(requested: number | undefined, targetCount: number): number {
+  const env = Number.parseInt(process.env.CATALOG_SYNC_CONCURRENCY ?? '', 10);
+  const n =
+    Number.isFinite(Number(requested)) && Number(requested) > 0
+      ? Number(requested)
+      : Number.isFinite(env) && env > 0
+        ? env
+        : DEFAULT_SOURCE_CONCURRENCY;
+  return Math.max(1, Math.min(MAX_SOURCE_CONCURRENCY, targetCount, Math.trunc(n)));
+}
+
+/**
+ * 后台长跑：多个源并发执行，直到全部 done 或请求停止。
+ * 每个源一条独立的作业队列（每批 PAGES_PER_ROUND 页），完成一批立即重新排队继续跑，
+ * 因此慢源不会再阻塞其它源（旧实现是严格串行轮转，一个不可达源会让全部源等它重试退避）。
+ * 并发上限限制「同时在跑的源数」；每源自身仍是串行分页 + 页间限速。
+ */
 export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): Promise<boolean> {
   const c = controller();
   if (c.running) return false;
@@ -454,35 +483,58 @@ export async function startFullSync(sites: ApiSite[], opts: SyncOptions = {}): P
   const run = async () => {
     try {
       const targets = sites.filter((s) => !opts.sources?.length || opts.sources.includes(s.key));
-      // 连续多轮毫无进展（如源不可达、每页都超时）→ 本轮长跑跳过该源，避免循环永不终止。
+      const siteByKey = new Map(targets.map((s) => [s.key, s]));
+      // 连续多轮毫无进展（如源不可达、每页都超时）→ 本次长跑跳过该源，避免循环永不终止。
       // 其游标保持 paused，下次再触发同步时会从原位续跑。
       const failedRounds = new Map<string, number>();
       const stalled = new Set<string>();
-      let allDone = false;
-      while (!allDone && !c.stopRequested) {
-        allDone = true;
-        for (const site of targets) {
-          if (c.stopRequested) break;
-          // 已跳过的源仍视为未完成（保持游标可续），但不阻止本轮收尾
-          if (stalled.has(site.key)) continue;
-          const r = await syncSource(site, { ...opts, maxPages: 20 });
-          if (!r.done) {
-            allDone = false;
-            if (r.pages === 0) {
-              const fails = (failedRounds.get(site.key) ?? 0) + 1;
-              failedRounds.set(site.key, fails);
-              if (fails >= MAX_STALLED_ROUNDS) {
-                stalled.add(site.key);
-                console.warn(
-                  `[catalog] 源 ${site.key} 连续 ${fails} 轮零进展（不可达？），本次长跑跳过；下次启动同步时续跑`
-                );
-              }
-            } else {
-              failedRounds.set(site.key, 0);
-            }
-          }
+      const concurrency = resolveSourceConcurrency(opts.concurrency, targets.length);
+      console.log(`[catalog] 全量同步开始：${targets.length} 个源，并发 ${concurrency}`);
+
+      // 队列里放的是「待跑的源」，跑完一批未完成就重新排队
+      const queue = targets.map((s) => s.key);
+      const running = new Set<Promise<void>>();
+      const runJob = async (key: string): Promise<void> => {
+        const site = siteByKey.get(key);
+        if (!site || stalled.has(key) || c.stopRequested) return;
+        let r = { pages: 0, ingested: 0, done: false };
+        try {
+          r = await syncSource(site, { ...opts, maxPages: PAGES_PER_ROUND });
+        } catch (err) {
+          console.error(`[catalog] 源 ${key} 本轮异常:`, (err as Error)?.message ?? err);
         }
+        if (r.done) return;
+        if (r.pages === 0) {
+          const fails = (failedRounds.get(key) ?? 0) + 1;
+          failedRounds.set(key, fails);
+          if (fails >= MAX_STALLED_ROUNDS) {
+            stalled.add(key);
+            console.warn(
+              `[catalog] 源 ${key} 连续 ${fails} 轮零进展（不可达？），本次长跑跳过；下次启动同步时续跑`
+            );
+            return;
+          }
+        } else {
+          failedRounds.set(key, 0);
+        }
+        queue.push(key);
+      };
+
+      while (!c.stopRequested) {
+        while (running.size < concurrency && queue.length > 0) {
+          const key = queue.shift()!;
+          // p 在 finally 里引用：先声明再赋值，保证任务结束时能把自己从 running 移除
+          let p: Promise<void>;
+          p = runJob(key).finally(() => {
+            running.delete(p);
+          });
+          running.add(p);
+        }
+        if (running.size === 0) break; // 队列与在途任务都空 → 全部 done 或已跳过
+        await Promise.race(running);
       }
+      // 优雅停止：等在途的批次跑完（每页都会检查 stopRequested，不会长时间挂住）
+      await Promise.allSettled(running);
       // 任务 7：全量同步结束后，自动为 tv/movie 档案同步豆瓣/TMDB 元数据（其它品类跳过）。
       // 分批小步执行，失败不影响同步结果本身。
       if (!c.stopRequested && opts.autoEnrich !== false) {
@@ -797,31 +849,39 @@ export async function incrementalSyncSource(
   }
 }
 
-/** 定时增量：对所有已完成全量的源跑一轮 h= 增量（供 /api/cron 调用） */
+/** 定时增量：对所有已完成全量的源跑一轮 h= 增量（供 /api/cron 调用），源之间并发 */
 export async function runIncrementalSync(
   sites: ApiSite[],
-  opts: { maxHours?: number; maxPagesPerSource?: number } = {}
+  opts: { maxHours?: number; maxPagesPerSource?: number; concurrency?: number } = {}
 ): Promise<{ sources: IncrementalResult[]; ingested: number }> {
   const targets = sites.filter((s) => s && typeof s.api === 'string' && s.api);
-  const out: IncrementalResult[] = [];
-  for (const site of targets) {
-    try {
-      out.push(
-        await incrementalSyncSource(site, {
+  const concurrency = resolveSourceConcurrency(opts.concurrency, targets.length);
+  const out = new Array<IncrementalResult>(targets.length);
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= targets.length) return;
+      const site = targets[i];
+      try {
+        out[i] = await incrementalSyncSource(site, {
           hours: opts.maxHours,
           maxPages: opts.maxPagesPerSource
-        })
-      );
-    } catch (err) {
-      out.push({
-        sourceKey: site.key,
-        ran: false,
-        pages: 0,
-        ingested: 0,
-        reason: (err as Error)?.message ?? String(err)
-      });
+        });
+      } catch (err) {
+        out[i] = {
+          sourceKey: site.key,
+          ran: false,
+          pages: 0,
+          ingested: 0,
+          reason: (err as Error)?.message ?? String(err)
+        };
+      }
     }
-  }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, concurrency) }, () => worker())
+  );
   return { sources: out, ingested: out.reduce((s, r) => s + r.ingested, 0) };
 }
 

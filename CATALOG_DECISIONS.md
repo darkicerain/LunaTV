@@ -112,7 +112,7 @@
 | # | 决定 | 理由 | 修改方式 |
 |---|---|---|---|
 | 7.1 | 同步为**进程内后台长跑**：`POST /api/catalog/sync/start` 一次调用循环到全部完成；`DELETE /api/catalog/sync/start` 优雅停止。未接 /api/cron 分片驱动 | 你选了"一次性长跑"（§11.4 决策2）；自托管进程常驻可行；游标续跑保证崩溃可恢复 | `sync.ts` startFullSync/syncSource |
-| 7.2 | 每源**串行分页**+页间隔默认 400ms（`pageDelayMs` 可调）；失败指数退避 2s→4s→8s（封顶 30s），连续 3 次失败该源置 `paused` 跳过 | 与设计的限流要求一致；单源打爆不影响其它源 | `sync.ts` 常量与 MAX_RETRY |
+| 7.2 | 每源**串行分页**+页间隔默认 400ms（`pageDelayMs` 可调）；失败指数退避 2s→4s→8s（封顶 30s），连续 3 次失败该源置 `paused` 跳过 | 与设计的限流要求一致；单源打爆不影响其它源。**源之间已改为并发，见 §28**（本条的「单源内部串行」不变） | `sync.ts` 常量与 MAX_RETRY |
 | 7.3 | 类型遍历用 `?ac=videolist` 返回的 `ttype`；不支持时退化为不分类型整体 `pg` 遍历；无 `pagecount` 的源以"空页"终止 | 苹果CMS通用协议 + 兜底终止条件（§5 要求防死循环） | `sync.ts` discoverTypes。**已被 §27.1 修正**：`ttype` 实际不存在，改读 `ac=list` 的 `class` |
 | 7.4 | `h=` 增量探测（`supports_h_param`）在**全量完成后**才执行并存结果；增量阶段（水位后按 h 拉更新）代码预留但未启用 | 首轮全量优先；增量需要水位基线才有意义 | `sync.ts` probeHourSupport |
 | 7.5 | 每页处理完即写游标（`cursor_page`/`cursor_type`）+ KV 进度（`cat:sync:progress:<src>`，TTL 1h）；每源 `cat:sync:lock:<src>` SETNX 防并发 | 断点续跑已实测：停止后重启从 26 页继续 | `sync.ts` setProgress/syncSource |
@@ -502,7 +502,7 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 
 **没做的（记录理由）**：
 
-- **源间并发**：`startFullSync()` 是严格按源串行轮转（每源每轮 `maxPages: 20`）。每源虽有独立 KV 锁 `cat:sync:lock:<key>`（600s），理论可并行，但并发改造涉及进度上报、停止请求、错误退避的重新设计，改动面大；在 P1 修好之后单条成本已从 95ms 降到亚毫秒级，瓶颈回到网络下载本身，先不改。
+- ~~**源间并发**~~：**已实施，见 §28**（用户随后明确要求「不同的源并发执行」）。
 - **调低 `DEFAULT_PAGE_DELAY_MS=400`**：43152 页 × 400ms ≈ 4.8h 纯等待，确实可观，但这是对各源站点的礼貌性限速；已可通过 `POST /api/catalog/sync/start { pageDelayMs }` 按需调低，默认值不动。
 
 ### 27.3 剩余的量级事实（说明「为什么仍然要跑很久」）
@@ -510,3 +510,26 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 10 个可达源的 `pagecount` 合计 **43152 页**（lz 8244、bf 8666、gs 5947、cc 6263、ff 4961、ty 3879、dy 2702、bd 2490、xy 1513、ok 超时）；单页 26–409KB，单 item 最大 ~20KB（含 `vod_content` 全文）。即使判重降到 0.4ms，下载本身仍是十几个小时量级 —— 这是数据量决定的，不是 bug。判断同步是否在推进看 `cursor_page`/`last_run_at`（见 §26 末）。
 
 验证：`npx tsc --noEmit` 0 error；`npx jest src/lib/catalog/__tests__` 9 suites / 79 tests 全绿（新增 `runInTransaction` 回滚与 SAVEPOINT 用例）；对生产库副本重跑 `EXPLAIN QUERY PLAN` 确认计划切到 `cluster_id=?`；`pnpm build` + `docker build -f Dockerfile.prebuilt` + `docker compose up -d tv-core` 后容器内目录库出现 `sqlite_stat1`。
+---
+
+## 28. 源间并发：`startFullSync` 不再按源串行轮转（用户要求「不同的源并发执行」）
+
+旧实现是一个 `for (const site of targets) await syncSource(...)` 的串行轮转：一轮里每个源跑 20 页，跑完再下一个。问题不只是慢（10 个源轮转一轮要等最慢的），而是**不可达的源会阻塞所有源**：`ry` 每页都 `ECONNRESET` 时，它自己要走 2s→4s→8s 的退避，其它 9 个源只能干等。
+
+| # | 决策 | 说明 |
+|---|---|---|
+| S1 | 改为**作业队列 + 固定并发**：队列里放待跑的源，每个源跑完一批（`PAGES_PER_ROUND = 20` 页）若未完成就重新排队，跑完即从队列取下一个补上；`Promise.race` 驱动调度 | 每源本就是独立的 KV 锁（`cat:sync:lock:<key>`，600s）与独立游标，源之间没有共享游标状态，天然可并行。慢源/不可达源只占自己那一路，不再拖累别人 |
+| S2 | 并发默认 **4**，上限 **8**，可用 `CATALOG_SYNC_CONCURRENCY` 设默认值、`POST /api/catalog/sync/start { concurrency }` 按次指定、后台「同步控制」页有输入框；实际值再受 `min(并发, 源数)` 限制 | 上限是为了不让 10 个源同时打满带宽与 CPU（下载是瓶颈，不是判重）；4 是「明显收益 + 不打爆源站」的折中 |
+| S3 | **每个源内部仍是串行分页 + 页间限速**（`pageDelayMs` 400ms 不变） | 限速是对单个源站点的礼貌，并发只增加「同时在跑的源数」，不会让同一个源同时发多个请求 |
+| S4 | 零进展跳过（`MAX_STALLED_ROUNDS`）与优雅停止（`stopRequested`）语义不变：停止时不再启动新批次，并 `await Promise.allSettled(running)` 等在途批次收尾 | 每页循环开头都会检查 `stopRequested`，所以在途批次最多 20 页就会退出 |
+| S5 | 元数据阶段 `runIncrementalSync` 也改为同样的 worker 池并发（默认并发同上，结果按源序回填） | 定时增量原来是逐个源串行，一个不可达源会让整次 cron 卡住 |
+
+**并发带来的 SQLite 写入问题（必须一起改）**：`runInTransaction()` 是按页批量提交用的，而一个连接上同一时刻只能有一个事务。并发的多个源会同时申请事务，因此：
+
+| # | 决策 | 说明 |
+|---|---|---|
+| T1 | 顶层申请按 **Promise 队列互斥**（`txQueue`）：一次只有一个调用方真正进入 `BEGIN IMMEDIATE` | 单连接串行化写入，不会报 `cannot start a transaction within a transaction`；每页事务很短（亚毫秒级判重 + 几条写入），排队不会成为瓶颈 |
+| T2 | 「当前调用链是否已在事务里」用 **`AsyncLocalStorage`** 判断，不能用实例上的计数器 | 用实例计数器时，并发的 B 会被误判成 A 的嵌套调用，被 `SAVEPOINT` 并进 A 的事务里 → A 失败回滚会把 B 已经写完的一页一起回滚掉。新增用例专门覆盖这个场景（A 失败回滚、B 的写入仍在） |
+| T3 | 同一调用链的嵌套仍走 `SAVEPOINT`，不等待、不会提前提交外层事务 | 与 §27 P4 的语义一致 |
+
+验证：`tsc --noEmit` 0 error；`npx jest src/lib/catalog/__tests__` 9 suites / **80** tests 全绿（新增并发事务互不干扰用例）。另用临时探针测试直接验证调度器：5 个假源 + `concurrency: 3` + 每请求 40ms，实测**同时在跑的路数峰值 = 3**、5 个源全部到达 `done`、15 条成员全部入库（5×3 页×1 条），串行实现不可能出现峰值 3。

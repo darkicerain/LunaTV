@@ -31,6 +31,7 @@ export const changelog: ChangelogEntry[] = [
       '🎨 视频卡片：目录信息（分类 / 更新日期 / 豆瓣评分 / TMDB 评分）以徽章纵向堆叠在卡片左上角；成人热门复用短剧卡片样式；移除独立的 meta 卡片组件，统一由 VideoCard 渲染',
       '🔍 影视搜索页精简：关键词已覆盖人物检索，移除演员/导演/标签/年份输入框，筛选统一为点击式；修复豆瓣链接与年份重叠',
       '🧩 用户菜单不再展示版本号与「数据存储：xxx」，相关的版本检查请求一并停用',
+      '🔀 视频目录同步改为不同源并发执行：旧实现按源串行轮转，一个不可达的源会让其余所有源等它的重试退避。现改为作业队列 + 固定并发（默认 4，上限 8），跑完一批立即换下一个源；可用 `CATALOG_SYNC_CONCURRENCY` 或后台「同步控制」的「源并发」输入框调整。每个源内部仍是串行分页 + 页间限速，定时增量同步同样并发化',
       '🎬 直播播放由 flv.js 迁移到 mpegts.js；为 iOS 17.1+ 启用 `preferManagedMediaSource`',
       '↩️ 移除 6.6.5 引入的 HLS 并发分片预取，改用 hls.js 标准顺序加载',
       '📦 依赖升级：hls.js 1.7.4、TanStack Query 5.105.1、@tanstack/react-virtual 3.14.25、@mui/material 9.5.0、@modelcontextprotocol/sdk 1.29.0',
