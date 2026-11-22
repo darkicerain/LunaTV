@@ -441,6 +441,8 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 
 验证（起临时容器 + 原生 RESP 探针）：`NAMESPACE GET *` 返回 `luna/luna-cache-7a2e` 与 `__namespace/luna-admin-9f3c`；用 token 认证后 `NAMESPACE CURRENT` = `luna`，默认库里写的 key 在 `luna` 中读不到（`GET` 返回 nil）。重启 `tv-kvrocks` 与重建 `tv-core` 后：`localhost:3000`（dev）与 `localhost:2999`（Docker）首页、`/api/login`、`/api/catalog/search` 均 200，`tv-core` 日志只有 `Kvrocks connected / ready`，无 `NOAUTH`/密码错误；namespace 内 SCAN 到本次新写入的 `cache:*`/`calendar:*`/`video:*`/`cat:play:*`，默认库只剩探针 key。
 
+**补充（用户追加要求：开发和正式环境不能共用同一个 namespace）**：上面 Q1 落地时两边都写的是 `namespace.luna`，而本机 dev server 直连的正是同一个实例（compose 把 6666 映射到宿主机），于是开发环境清缓存 / 重跑同步会直接改动「线上」缓存。改为再声明一个 `namespace.luna-dev luna-devcache-xxxx`，仓库根 `.env` 的三个 URL（`CACHE_DB_URL`/`KVROCKS_URL`/`CATALOG_CACHE_URL`）换成 dev 口令，`E:\docker\LunaTV\.env` 保持原口令不动。验证：`NAMESPACE GET *` 现在列出 `luna`、`luna-dev`、`__namespace` 三条；用 dev 口令连接后 `NAMESPACE CURRENT` = `luna-dev`，写 `ns-probe` 成功，切到正式口令读同一 key 返回 `$-1`（nil）、`KEYS ns-probe` 为空 —— 隔离生效。顺带：`luna` 里能 SCAN 到既有 `cache:*`，`luna-dev` 是空的（符合预期，缓存会按需重新生成）。文档同步到 `docs/deployment/CONFIGURATION.md` 的 namespace 小节。
+
 ## 26. 「Docker 重启后报错更多了」：陈旧 `last_error` 造成的假回归，以及同步错误缺少 cause
 
 **结论先说：不是回归，是错误显示的问题。** 重启容器后后台同步面板里 `pg=N: fetch failed` 明显变多，但对比两次读取 `catalog_source_state`：游标页一直在推进（xy 从 pg=0 → pg=20，bf 172→175→192，dy 166→180），说明同步本身健康。原因有两个叠加：

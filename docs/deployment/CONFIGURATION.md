@@ -127,6 +127,22 @@ Kvrocks **不支持 Redis 的多数据库**：`SELECT n` 会返回 `OK` 但没�
 
 3. 也可不改配置文件、运行期用管理员口令执行 `NAMESPACE ADD luna <token>` + `CONFIG REWRITE` 持久化（配置文件只读挂载时无法 rewrite，会报 `modify namespace requires the server is running with a configuration file`）。
 
+**开发环境与正式环境必须用不同 namespace。** 本机开发时 dev server 直连的是同一个 Kvrocks 实例，如果两边用同一 namespace，开发环境的清缓存、重跑同步会直接改动线上缓存。所以配置文件里声明两个 namespace，各自的 `.env` 用自己的口令：
+
+```conf
+# kvrocks.conf
+requirepass luna-admin-xxxx
+namespace.luna     luna-cache-xxxx     # 正式环境（容器）
+namespace.luna-dev luna-devcache-xxxx  # 开发环境（宿主机 dev server）
+```
+
+```dotenv
+# 开发环境 .env
+CACHE_DB_URL=redis://:luna-devcache-xxxx@127.0.0.1:6666
+KVROCKS_URL=redis://:luna-devcache-xxxx@127.0.0.1:6666
+CATALOG_CACHE_URL=redis://:luna-devcache-xxxx@127.0.0.1:6666
+```
+
 注意事项：
 
 - namespace 的实现是给 key 加前缀（`luna` + 用户 key），因此 `cache:*`、`cat:*`、`video:*` 等前缀语义不变，只是被隔离在不同 namespace 下；旧默认库里的数据**不会自动搬移**，切换后缓存会重新生成。
