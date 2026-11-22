@@ -440,3 +440,18 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 | Q4 | 旧默认库数据不搬移，直接忽略 | namespace 的实现是「namespace 名作 key 前缀」，启用它不会删除旧数据（对照实验：无 namespace 写入的 key，换成带 namespace 的配置重启后仍能被管理员连接读到）。项目里的 KV 内容全是可重建缓存（`cache:*`、`calendar:*`、`video:*`、`cat:play:*`），带 TTL，需要时后台清缓存或重跑同步即可 |
 
 验证（起临时容器 + 原生 RESP 探针）：`NAMESPACE GET *` 返回 `luna/luna-cache-7a2e` 与 `__namespace/luna-admin-9f3c`；用 token 认证后 `NAMESPACE CURRENT` = `luna`，默认库里写的 key 在 `luna` 中读不到（`GET` 返回 nil）。重启 `tv-kvrocks` 与重建 `tv-core` 后：`localhost:3000`（dev）与 `localhost:2999`（Docker）首页、`/api/login`、`/api/catalog/search` 均 200，`tv-core` 日志只有 `Kvrocks connected / ready`，无 `NOAUTH`/密码错误；namespace 内 SCAN 到本次新写入的 `cache:*`/`calendar:*`/`video:*`/`cat:play:*`，默认库只剩探针 key。
+
+## 26. 「Docker 重启后报错更多了」：陈旧 `last_error` 造成的假回归，以及同步错误缺少 cause
+
+**结论先说：不是回归，是错误显示的问题。** 重启容器后后台同步面板里 `pg=N: fetch failed` 明显变多，但对比两次读取 `catalog_source_state`：游标页一直在推进（xy 从 pg=0 → pg=20，bf 172→175→192，dy 166→180），说明同步本身健康。原因有两个叠加：
+
+| # | 问题 | 修复 |
+|---|---|---|
+| R1 | `last_error` 只在「本轮全量 done」时清空（`syncSource` 末尾），重试成功后不清 → 早已恢复的历史错误长期挂在面板上，游标早已越过报错页，读起来像「一直在失败」 | `sync.ts` 取页成功后若 `state.last_error !== null` 就清空并落库；判断从「本轮是否重试过」改成「字段本身非空」，这样上一轮遗留的错误在本轮第一次成功时也会清掉。每轮最多触发一次写库 |
+| R2 | undici 只抛 `fetch failed`，真正原因（DNS 解析失败 / 连接被重置 / 超时）藏在 `err.cause` 里 → 后台「错误」列全是同一句 `fetch failed`，无法区分源不可达与网络抖动 | `fetchJson` 的 catch 把 `cause.code \|\| cause.message` 拼进消息，变成 `fetch failed: ECONNRESET` / `fetch failed: ENOTFOUND` 等 |
+
+验证：`tsc --noEmit` 通过；`npx jest src/lib/catalog/__tests__` 9 suites / 78 tests 全绿；`pnpm build` + `docker build -f Dockerfile.prebuilt` + `docker compose up -d tv-core` 后，在容器里复刻 `fetchJson` 跑两个源：`ry` → `fetch failed: ECONNRESET`（原因可见），`xy` → OK 30 items（§见 Q11，DNS 修好后正常）。
+
+**顺手做的连通性对照（11 个源，宿主机 vs 容器）**：宿主机（系统 DNS）9/11 可达，`xy` ENOENT、`ry` ECONNRESET；容器（配了公共 DNS）10/11 可达，只有 `ry` ECONNRESET。即公共 DNS 改动修好了 `xy` 且没有造成任何回归。`ry`（如意 `cj.rycjapi.com`）在两边都失败（`ECONNRESET` / `UND_ERR_SOCKET` / curl exit 35），且不同 DNS 给出不同 IP（`23.225.61.182` / `23.225.248.30` / CNAME→`23.224.68.246`）—— 该源本身对本地网络不稳定，要稳定就禁用它或换 API 域名。
+
+**读面板时的判断口径**：看是否真在报错，要看 `cursor_page`/`last_run_at` 是否推进，而不是 `last_error` 字段有没有值。另外增量同步会跳过未完成全量的源（日志 `⏭️ 增量跳过 xx: 尚未完成全量同步`），容器重启后全量长跑不会自动续跑，需要在后台手动点「开始同步」。

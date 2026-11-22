@@ -102,6 +102,15 @@ async function fetchJson(url: string): Promise<any> {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
+  } catch (err) {
+    // undici 只报 “fetch failed”，真正原因（DNS/连接/超时）在 cause 里；
+    // 补进消息，后台「错误」列才能区分是源不可达还是网络抖动。
+    const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
+    const detail = cause?.code || cause?.message;
+    if (detail && detail !== (err as Error).message) {
+      throw new Error(`${(err as Error).message}: ${detail}`);
+    }
+    throw err;
   } finally {
     clearTimeout(t);
   }
@@ -284,6 +293,12 @@ export async function syncSource(
           (t ? `&t=${encodeURIComponent(t.id)}` : '') +
           `&pg=${page}`;
         data = await fetchJson(url);
+        // 成功后清掉旧错误：否则后台会一直显示早已恢复的历史错误（游标早已越过该页）。
+        // 每轮最多触发一次写库（清空后 last_error 即为 null）。
+        if (state.last_error !== null) {
+          state.last_error = null;
+          await store.saveSourceState(state);
+        }
         consecutiveErrors = 0;
       } catch (err) {
         consecutiveErrors++;
