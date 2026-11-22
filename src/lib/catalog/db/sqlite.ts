@@ -1,5 +1,4 @@
- 
-
+/* eslint-disable no-console */
 /**
  * Catalog 元数据的 SQLite 实现。
  * 延用 src/lib/sqlite.db.ts 的既有模式：延迟 require('node:sqlite')、
@@ -14,11 +13,20 @@ import path from 'node:path';
 
 import { CATALOG_DDL_SQLITE } from './ddl.sqlite';
 import type { CandidateQuery, IMCatalogStoreApi } from './index';
-import { AUTO_MERGE_SCORE, DEDUP_RULES_VERSION, DEDUP_WEIGHTS, REVIEW_SCORE_FLOOR } from '../dedup-rules';
+import {
+  AUTO_MERGE_SCORE,
+  DEDUP_RULES_VERSION,
+  DEDUP_WEIGHTS,
+  REVIEW_SCORE_FLOOR,
+} from '../dedup-rules';
 import { kindFromTypeName } from '../kinds';
-import { FACET_NORM_VERSION, mediaMetaOverlap, normalizeMediaMeta } from '../media-normalize';
-import { normalizeTitle,normVersion } from '../normalize';
-import { normPersonName,normTagName } from '../people';
+import {
+  FACET_NORM_VERSION,
+  mediaMetaOverlap,
+  normalizeMediaMeta,
+} from '../media-normalize';
+import { normalizeTitle, normVersion } from '../normalize';
+import { normPersonName, normTagName } from '../people';
 import type {
   CatalogExternalId,
   CatalogMember,
@@ -32,7 +40,7 @@ import type {
   NormalizedTitle,
   ProfileFilterQuery,
   ResolveDecision,
-  UserMediaRecord
+  UserMediaRecord,
 } from '../types';
 import { metaRank } from '../types';
 
@@ -51,7 +59,8 @@ const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 function nanoid(len = 12): string {
   const bytes = randomBytes(len);
   let out = '';
-  for (let i = 0; i < len; i++) out += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
+  for (let i = 0; i < len; i++)
+    out += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
   return out;
 }
 
@@ -93,20 +102,37 @@ interface ProfileSearchRow {
 /** 外部 ID 匹配失败后，多久之内不再重复尝试（§23：避免长跑反复空转） */
 const MATCH_RETRY_COOLDOWN_MS = 30 * 24 * 3600 * 1000; // 30 天
 
+/** 关键词检索的候选档案上限（§30）：控制后续 IN (...) 参数个数与回表成本 */
+const KEYWORD_CLUSTER_BUDGET = 400;
+
+/** 候选解析缓存有效期（§30）：只用于合并同一关键词的并发/连续请求，不宜过长 */
+const KEYWORD_CACHE_TTL_MS = 15_000;
+
+/**
+ * 前缀命中达到该数量后跳过中缀兜底（§30）。
+ * 前台检索面板每页 24 条，前缀能填满一页时无需再付出 ~2s 的中缀扫描。
+ */
+const KEYWORD_PREFIX_ENOUGH = 24;
+
+/** 检索/facet 覆盖索引迁移的版本号，改动索引清单时递增 */
+const SEARCH_INDEX_VERSION = 2;
+
 /** 生成 `AND kind IN (?,?)` 片段；kinds 为空时返回空片段（见 CATALOG_DECISIONS §23） */
 function kindFilterSql(kinds?: string[]): { sql: string; params: unknown[] } {
-  const list = Array.isArray(kinds) ? kinds.filter((k) => typeof k === 'string' && k) : [];
+  const list = Array.isArray(kinds)
+    ? kinds.filter((k) => typeof k === 'string' && k)
+    : [];
   if (!list.length) return { sql: '', params: [] };
   return {
     sql: ` AND kind IN (${list.map(() => '?').join(',')})`,
-    params: list
+    params: list,
   };
 }
 
 /**
  * 两处检索 SELECT 共用的档案列清单（t 为表名或别名前缀）。
  * 评分/投票数只在 catalog_external_ids 存储，这里以标量子查询附带（CATALOG_DECISIONS §18）。
- */const profileHitColumns = (t: string) => `
+ */ const profileHitColumns = (t: string) => `
   ${t}.cluster_id, ${t}.canonical_title, ${t}.norm_title, ${t}.season_token, ${t}.year, ${t}.kind,
   ${t}.type_name, ${t}.poster, ${t}.primary_ext_type, ${t}.primary_ext_id,
   ${t}.region, ${t}.language, ${t}.summary, ${t}.remarks,
@@ -127,7 +153,7 @@ function kindFilterSql(kinds?: string[]): { sql: string; params: unknown[] } {
 /** 把档案行 + 成员行组装为 CatalogSearchHit */
 function toSearchHit(
   p: ProfileSearchRow,
-  members: CatalogSearchHit['members']
+  members: CatalogSearchHit['members'],
 ): CatalogSearchHit {
   return {
     clusterId: p.cluster_id,
@@ -153,7 +179,7 @@ function toSearchHit(
     memberCount: p.member_count,
     hitCount: p.hit_count,
     state: p.state,
-    members
+    members,
   };
 }
 
@@ -169,13 +195,20 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   private txSeq = 0;
   /** 顶层事务的互斥队列：一个连接上同一时刻只能有一个事务 */
   private txQueue: Promise<void> = Promise.resolve();
+  /** 关键词 → 候选 cluster_id 的短 TTL 缓存（检索面板会同时请求 search 与 facets） */
+  private readonly keywordClusterCache = new Map<
+    string,
+    { ids: string[]; expireAt: number }
+  >();
 
   constructor(dbPath: string) {
     // node:sqlite 延迟到运行时加载：
     // 1) 避免 EdgeOne Pages(Node20) 在模块加载期崩溃（沿用 sqlite.db.ts 的思路）；
     // 2) 用 createRequire 生成的 require 绕过 Turbopack 的静态分析——
     //    直接 require('node:sqlite') 会被编译成无法在 dev 运行时解析的外部引用。
-    const runtimeRequire = createRequire(path.resolve(process.cwd(), 'noop.js'));
+    const runtimeRequire = createRequire(
+      path.resolve(process.cwd(), 'noop.js'),
+    );
     const { DatabaseSync } = runtimeRequire('node:sqlite') as {
       DatabaseSync: new (p: string) => DatabaseSyncLike;
     };
@@ -223,7 +256,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     // 轻量列迁移（幂等）：merge_log 撤销标记
     try {
       this.db.exec(
-        `ALTER TABLE catalog_merge_log ADD COLUMN undone INTEGER NOT NULL DEFAULT 0`
+        `ALTER TABLE catalog_merge_log ADD COLUMN undone INTEGER NOT NULL DEFAULT 0`,
       );
     } catch {
       /* 列已存在 */
@@ -232,7 +265,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     // 轻量列迁移（幂等）：元数据取信优先级（CATALOG_DESIGN.md §4.6）
     for (const ddl of [
       `ALTER TABLE catalog_profiles ADD COLUMN meta_source TEXT NOT NULL DEFAULT 'cms'`,
-      `ALTER TABLE catalog_profiles ADD COLUMN meta_rank INTEGER NOT NULL DEFAULT 1`
+      `ALTER TABLE catalog_profiles ADD COLUMN meta_rank INTEGER NOT NULL DEFAULT 1`,
     ]) {
       try {
         this.db.exec(ddl);
@@ -249,7 +282,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       `ALTER TABLE catalog_profiles ADD COLUMN match_attempted_at INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE catalog_profiles ADD COLUMN meta_attempted_at INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE catalog_external_ids ADD COLUMN rating REAL`,
-      `ALTER TABLE catalog_external_ids ADD COLUMN vote_count INTEGER`
+      `ALTER TABLE catalog_external_ids ADD COLUMN vote_count INTEGER`,
     ]) {
       try {
         this.db.exec(ddl);
@@ -266,7 +299,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       `ALTER TABLE catalog_profiles DROP COLUMN douban_score`,
       `ALTER TABLE catalog_profiles DROP COLUMN douban_votes`,
       `ALTER TABLE catalog_profiles DROP COLUMN tmdb_score`,
-      `ALTER TABLE catalog_profiles DROP COLUMN tmdb_votes`
+      `ALTER TABLE catalog_profiles DROP COLUMN tmdb_votes`,
     ]) {
       try {
         this.db.exec(ddl);
@@ -277,7 +310,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     // 索引迁移（幂等）：按年份检索（CATALOG_DECISIONS §15）
     try {
       this.db.exec(
-        `CREATE INDEX IF NOT EXISTS idx_cp_year ON catalog_profiles(year, state)`
+        `CREATE INDEX IF NOT EXISTS idx_cp_year ON catalog_profiles(year, state)`,
       );
     } catch {
       /* 索引已存在 */
@@ -285,10 +318,52 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     // 索引迁移（幂等）：按热度/评分排序浏览（影视资源 Tab 空条件全库分页）
     try {
       this.db.exec(
-        `CREATE INDEX IF NOT EXISTS idx_cp_browse ON catalog_profiles(state, hit_count DESC, member_count DESC, updated_at DESC)`
+        `CREATE INDEX IF NOT EXISTS idx_cp_browse ON catalog_profiles(state, hit_count DESC, member_count DESC, updated_at DESC)`,
       );
     } catch {
       /* 索引已存在 */
+    }
+    // 索引迁移（幂等）：检索/facet 覆盖索引（CATALOG_DECISIONS §30）。
+    // 中缀 LIKE 与 facet 聚合此前无任何可用索引，只能全表扫描（91k 行 ≈ 3.5~10s/查询），
+    // 且 node:sqlite 查询同步独占事件循环，会把同进程的其它 API 请求一起拖住。
+    // 覆盖索引让 LIKE '%x%' 退化为索引全扫（≈10ms），facet 聚合走 (state,kind,X) 索引（≈10ms）。
+    // 用 catalog_meta 里的版本号驱动：只有全部 DDL 都成功才盖版本戳，
+    // 因此启动时被写锁打断（SQLITE_BUSY）的索引会在下次启动补齐。
+    let idxVer = '';
+    try {
+      const row = this.db
+        .prepare(
+          "SELECT value FROM catalog_meta WHERE key='search_index_version'",
+        )
+        .get() as { value: string } | undefined;
+      idxVer = row ? String(row.value) : '';
+    } catch {
+      /* 元信息表尚未就绪 */
+    }
+    if (idxVer !== String(SEARCH_INDEX_VERSION)) {
+      let allOk = true;
+      for (const ddl of [
+        `CREATE INDEX IF NOT EXISTS idx_cp_normtitle_cov ON catalog_profiles(norm_title, season_token, cluster_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_cp_title_cov ON catalog_profiles(canonical_title, cluster_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_cp_people_name_cov ON catalog_people(norm_name, person_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_cp_fx_type ON catalog_profiles(state, kind, type_name)`,
+        `CREATE INDEX IF NOT EXISTS idx_cp_fx_year ON catalog_profiles(state, kind, year)`,
+        `CREATE INDEX IF NOT EXISTS idx_cp_fx_region ON catalog_profiles(state, kind, region)`,
+        `CREATE INDEX IF NOT EXISTS idx_cp_fx_lang ON catalog_profiles(state, kind, language)`,
+        `CREATE INDEX IF NOT EXISTS idx_cti_kv_cov ON catalog_title_index(key_value, cluster_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_ca_alias_cov ON catalog_aliases(alias_norm, cluster_id)`,
+      ]) {
+        try {
+          this.db.exec(ddl);
+        } catch {
+          allOk = false;
+        }
+      }
+      if (allOk) {
+        this.setMeta('search_index_version', String(SEARCH_INDEX_VERSION));
+        // 新索引没有统计信息时优化器不会选用它们，必须补一次 ANALYZE
+        this.setMeta('needs_analyze', '1');
+      }
     }
     const now = Date.now();
     this.setMeta('schema_version', '2');
@@ -305,10 +380,18 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   private ensurePlannerStats(): void {
     try {
       const has = this.db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'")
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'",
+        )
         .get() as { name: string } | undefined;
-      if (has) return;
+      // 新建检索索引后必须重跑一次，否则优化器不知道新索引的区分度（§30）
+      const needRow = this.db
+        .prepare("SELECT value FROM catalog_meta WHERE key='needs_analyze'")
+        .get() as { value: string } | undefined;
+      const needRefresh = needRow?.value === '1';
+      if (has && !needRefresh) return;
       this.db.exec('ANALYZE');
+      this.setMeta('needs_analyze', '0');
     } catch {
       /* 统计失败只影响查询计划，不影响正确性 */
     }
@@ -323,25 +406,25 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const target = String(FACET_NORM_VERSION);
     let done = '';
     try {
-      const row = this.db.prepare('SELECT value FROM catalog_meta WHERE key = ?').get(META_KEY) as
-        | { value: string }
-        | undefined;
+      const row = this.db
+        .prepare('SELECT value FROM catalog_meta WHERE key = ?')
+        .get(META_KEY) as { value: string } | undefined;
       done = row ? String(row.value) : '';
     } catch {
       return;
     }
     if (done === target) return;
     const update = this.db.prepare(
-      'UPDATE catalog_profiles SET region = ? WHERE cluster_id = ?'
+      'UPDATE catalog_profiles SET region = ? WHERE cluster_id = ?',
     );
     const updateLang = this.db.prepare(
-      'UPDATE catalog_profiles SET language = ? WHERE cluster_id = ?'
+      'UPDATE catalog_profiles SET language = ? WHERE cluster_id = ?',
     );
     let changed = 0;
     for (const kind of ['region', 'language'] as const) {
       const rows = this.db
         .prepare(
-          `SELECT cluster_id, ${kind} AS v FROM catalog_profiles WHERE ${kind} IS NOT NULL AND ${kind} <> ''`
+          `SELECT cluster_id, ${kind} AS v FROM catalog_profiles WHERE ${kind} IS NOT NULL AND ${kind} <> ''`,
         )
         .all() as Array<{ cluster_id: string; v: string }>;
       const stmt = kind === 'region' ? update : updateLang;
@@ -354,11 +437,13 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     }
     this.db
       .prepare(
-        'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
       )
       .run(META_KEY, target);
     if (changed > 0) {
-      console.log(`[catalog] 地区/语言归一化迁移完成，更新 ${changed} 个档案（v${target}）`);
+      console.log(
+        `[catalog] 地区/语言归一化迁移完成，更新 ${changed} 个档案（v${target}）`,
+      );
     }
   }
 
@@ -371,13 +456,16 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return (row as CatalogProfile) ?? null;
   }
 
-  async findProfileByExtId(type: string, value: string): Promise<CatalogProfile | null> {
+  async findProfileByExtId(
+    type: string,
+    value: string,
+  ): Promise<CatalogProfile | null> {
     const row = this.db
       .prepare(
         `SELECT p.* FROM catalog_profiles p
          JOIN catalog_external_ids e ON e.cluster_id = p.cluster_id
          WHERE e.id_type = ? AND e.id_value = ? AND p.state = 'active'
-         LIMIT 1`
+         LIMIT 1`,
       )
       .get(type, value);
     return (row as CatalogProfile) ?? null;
@@ -397,19 +485,19 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     if (q.normTitle) {
       collect(
         "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'norm' AND key_value = ?",
-        q.normTitle
+        q.normTitle,
       );
     }
     if (q.alias) {
       collect(
         "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'alias' AND key_value = ?",
-        q.alias
+        q.alias,
       );
     }
     if (q.prefix3) {
       collect(
         "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'prefix3' AND key_value = ?",
-        q.prefix3
+        q.prefix3,
       );
     }
 
@@ -418,14 +506,14 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const placeholders = list.map(() => '?').join(',');
     const rows = this.db
       .prepare(
-        `SELECT * FROM catalog_profiles WHERE state = 'active' AND cluster_id IN (${placeholders})`
+        `SELECT * FROM catalog_profiles WHERE state = 'active' AND cluster_id IN (${placeholders})`,
       )
       .all(...list);
     const profiles = rows as CatalogProfile[];
     if (!q.seasonToken) return profiles;
     // 季标记明确时优先返回同季/无标记的档案
     return profiles.filter(
-      (p) => !p.season_token || p.season_token === q.seasonToken
+      (p) => !p.season_token || p.season_token === q.seasonToken,
     );
   }
 
@@ -478,7 +566,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           meta_rank = MAX(excluded.meta_rank, catalog_profiles.meta_rank),
           norm_version = excluded.norm_version,
           state = excluded.state,
-          updated_at = excluded.updated_at`
+          updated_at = excluded.updated_at`,
       )
       .run(
         p.cluster_id,
@@ -504,7 +592,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         p.state ?? 'active',
         p.created_at,
         p.updated_at,
-        p.last_confirmed_at ?? 0
+        p.last_confirmed_at ?? 0,
       );
   }
 
@@ -534,7 +622,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       genres?: string[];
     },
     metaSource: 'douban' | 'tmdb',
-    ts: number
+    ts: number,
   ): Promise<boolean> {
     // 演职人员与标签不受 meta_rank 仲裁限制（来源优先级只影响冲突时的覆盖，见 linkPeopleAndTags）
     if (meta.actors?.length || meta.directors?.length || meta.genres?.length) {
@@ -543,12 +631,15 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         { actors: meta.actors, directors: meta.directors },
         meta.genres ?? [],
         metaSource,
-        ts
+        ts,
       );
     }
     // 评分只写 catalog_external_ids（enrich 里经 addExtId 写回），profiles 不冗余（§18）
-    if (meta.region) meta.region = normalizeMediaMeta(meta.region, 'region') ?? undefined;
-    if (meta.language) meta.language = normalizeMediaMeta(meta.language, 'language') ?? undefined;
+    if (meta.region)
+      meta.region = normalizeMediaMeta(meta.region, 'region') ?? undefined;
+    if (meta.language)
+      meta.language =
+        normalizeMediaMeta(meta.language, 'language') ?? undefined;
     const rank = metaRank(metaSource);
     const r = this.db
       .prepare(
@@ -563,7 +654,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           meta_source = ?,
           meta_rank = ?,
           updated_at = ?
-         WHERE cluster_id = ? AND state = 'active' AND meta_rank <= ?`
+         WHERE cluster_id = ? AND state = 'active' AND meta_rank <= ?`,
       )
       .run(
         meta.canonicalTitle || null,
@@ -577,7 +668,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         rank,
         ts,
         clusterId,
-        rank
+        rank,
       );
     return r.changes > 0;
   }
@@ -594,7 +685,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     people: { actors?: string[]; directors?: string[] },
     tags: string[],
     source: 'douban' | 'tmdb' | 'cms',
-    ts: number
+    ts: number,
   ): Promise<void> {
     const linkPerson = this.db.prepare(
       `INSERT INTO catalog_cluster_people (cluster_id, person_id, role, source)
@@ -603,20 +694,22 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          source = CASE
            WHEN excluded.source = 'douban' THEN 'douban'
            WHEN excluded.source = 'tmdb' AND catalog_cluster_people.source = 'cms' THEN 'tmdb'
-           ELSE catalog_cluster_people.source END`
+           ELSE catalog_cluster_people.source END`,
     );
     const upsertPerson = this.db.prepare(
       `INSERT INTO catalog_people (person_id, name, norm_name, created_at)
-       VALUES (?,?,?,?) ON CONFLICT(norm_name) DO NOTHING`
+       VALUES (?,?,?,?) ON CONFLICT(norm_name) DO NOTHING`,
     );
     const findPerson = this.db.prepare(
-      'SELECT person_id FROM catalog_people WHERE norm_name = ?'
+      'SELECT person_id FROM catalog_people WHERE norm_name = ?',
     );
     const upsertTag = this.db.prepare(
       `INSERT INTO catalog_tags (tag_id, name, norm_tag, created_at)
-       VALUES (?,?,?,?) ON CONFLICT(norm_tag) DO NOTHING`
+       VALUES (?,?,?,?) ON CONFLICT(norm_tag) DO NOTHING`,
     );
-    const findTag = this.db.prepare('SELECT tag_id FROM catalog_tags WHERE norm_tag = ?');
+    const findTag = this.db.prepare(
+      'SELECT tag_id FROM catalog_tags WHERE norm_tag = ?',
+    );
     const linkTag = this.db.prepare(
       `INSERT INTO catalog_cluster_tags (cluster_id, tag_id, source)
        VALUES (?,?,?)
@@ -624,7 +717,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          source = CASE
            WHEN excluded.source = 'douban' THEN 'douban'
            WHEN excluded.source = 'tmdb' AND catalog_cluster_tags.source = 'cms' THEN 'tmdb'
-           ELSE catalog_cluster_tags.source END`
+           ELSE catalog_cluster_tags.source END`,
     );
 
     const bind = (names: string[] | undefined, role: 'actor' | 'director') => {
@@ -634,7 +727,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         const normName = normPersonName(name);
         if (!normName) continue;
         upsertPerson.run(newId('pe'), name, normName, ts);
-        const found = findPerson.get(normName) as { person_id: string } | undefined;
+        const found = findPerson.get(normName) as
+          | { person_id: string }
+          | undefined;
         if (!found) continue;
         linkPerson.run(clusterId, found.person_id, role, source);
       }
@@ -662,7 +757,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   }
 
   async listClusterPeople(
-    clusterId: string
+    clusterId: string,
   ): Promise<Array<{ name: string; role: string }>> {
     const rows = this.db
       .prepare(
@@ -670,7 +765,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          JOIN catalog_people p ON p.person_id = cp.person_id
          WHERE cp.cluster_id = ?
          ORDER BY CASE cp.role WHEN 'director' THEN 0 ELSE 1 END, cp.rowid
-         LIMIT 60`
+         LIMIT 60`,
       )
       .all(clusterId) as Array<{ name: string; role: string }>;
     return rows;
@@ -681,7 +776,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       .prepare(
         `SELECT t.name FROM catalog_cluster_tags ct
          JOIN catalog_tags t ON t.tag_id = ct.tag_id
-         WHERE ct.cluster_id = ? LIMIT 40`
+         WHERE ct.cluster_id = ? LIMIT 40`,
       )
       .all(clusterId) as Array<{ name: string }>;
     return rows.map((r) => r.name);
@@ -693,7 +788,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
    */
   listProfilesForReclassify(
     after: string,
-    limit: number
+    limit: number,
   ): Array<{
     cluster_id: string;
     kind: string;
@@ -711,7 +806,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
                  ORDER BY m.has_ext_id DESC, m.hit_count DESC LIMIT 1) AS source_key
          FROM catalog_profiles p
          WHERE p.state = 'active' AND p.cluster_id > ?
-         ORDER BY p.cluster_id LIMIT ?`
+         ORDER BY p.cluster_id LIMIT ?`,
       )
       .all(after, cap) as Array<{
       cluster_id: string;
@@ -723,11 +818,15 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return rows.map((r) => ({ ...r, type_id: null }));
   }
 
-  async setProfileKind(clusterId: string, kind: string, ts: number): Promise<void> {
+  async setProfileKind(
+    clusterId: string,
+    kind: string,
+    ts: number,
+  ): Promise<void> {
     this.db
       .prepare(
         `UPDATE catalog_profiles SET kind = ?, updated_at = ?
-         WHERE cluster_id = ? AND state = 'active' AND meta_rank < 2`
+         WHERE cluster_id = ? AND state = 'active' AND meta_rank < 2`,
       )
       .run(kind, ts, clusterId);
   }
@@ -736,25 +835,27 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   async listProfilesNeedingMeta(
     limit: number,
     onlyMissingPoster: boolean,
-    kinds?: string[]
+    kinds?: string[],
   ): Promise<CatalogProfile[]> {
     const cap = Math.max(1, Math.min(limit, 500));
     const where = onlyMissingPoster
       ? "AND (poster IS NULL OR poster = '')"
-      : "AND meta_rank < 3";
+      : 'AND meta_rank < 3';
     const kindSql = kindFilterSql(kinds);
     // 已尝试过且仍未取信外部元数据的档案进入冷却，避免每轮都在无解档案上空转（§23）
-    const triedSql = onlyMissingPoster ? '' : ` AND COALESCE(meta_attempted_at, 0) < ?`;
+    const triedSql = onlyMissingPoster
+      ? ''
+      : ` AND COALESCE(meta_attempted_at, 0) < ?`;
     const rows = this.db
       .prepare(
         `SELECT * FROM catalog_profiles
          WHERE state = 'active' ${where}${triedSql}${kindSql.sql}
-         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
+         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`,
       )
       .all(
         ...(triedSql ? [Date.now() - MATCH_RETRY_COOLDOWN_MS] : []),
         ...kindSql.params,
-        cap
+        cap,
       );
     return rows as CatalogProfile[];
   }
@@ -763,14 +864,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     idType: string,
     limit: number,
     kinds?: string[],
-    skipTried?: boolean
+    skipTried?: boolean,
   ): Promise<CatalogProfile[]> {
     const cap = Math.max(1, Math.min(limit, 500));
     const kindSql = kindFilterSql(kinds);
     // 冷却期内不再重复尝试，避免每轮长跑都在同一批无解档案上空转（§23）
-    const triedSql = skipTried
-      ? `AND COALESCE(match_attempted_at, 0) < ?`
-      : '';
+    const triedSql = skipTried ? `AND COALESCE(match_attempted_at, 0) < ?` : '';
     const rows = this.db
       .prepare(
         `SELECT * FROM catalog_profiles
@@ -780,33 +879,41 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
              WHERE e.cluster_id = catalog_profiles.cluster_id AND e.id_type = ?
            )
            ${triedSql}${kindSql.sql}
-         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
+         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`,
       )
       .all(
         idType,
         ...(skipTried ? [Date.now() - MATCH_RETRY_COOLDOWN_MS] : []),
         ...kindSql.params,
-        cap
+        cap,
       );
     return rows as CatalogProfile[];
   }
 
-  async markAttempt(clusterIds: string[], column: 'match' | 'meta', ts: number): Promise<void> {
+  async markAttempt(
+    clusterIds: string[],
+    column: 'match' | 'meta',
+    ts: number,
+  ): Promise<void> {
     if (!clusterIds.length) return;
     const col = column === 'meta' ? 'meta_attempted_at' : 'match_attempted_at';
     const stmt = this.db.prepare(
-      `UPDATE catalog_profiles SET ${col} = ? WHERE cluster_id = ?`
+      `UPDATE catalog_profiles SET ${col} = ? WHERE cluster_id = ?`,
     );
     for (const id of clusterIds) stmt.run(ts, id);
   }
 
-  async promotePrimaryExt(clusterId: string, extType: string, extValue: string): Promise<void> {
+  async promotePrimaryExt(
+    clusterId: string,
+    extType: string,
+    extValue: string,
+  ): Promise<void> {
     this.db
       .prepare(
         `UPDATE catalog_profiles SET primary_ext_type = ?, primary_ext_id = ?
          WHERE cluster_id = ? AND state = 'active'
            AND (primary_ext_id IS NULL
-                OR (primary_ext_type <> 'douban' AND ? = 'douban'))`
+                OR (primary_ext_type <> 'douban' AND ? = 'douban'))`,
       )
       .run(extType, extValue, clusterId, extType);
   }
@@ -814,7 +921,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   async incrementProfileHit(clusterId: string, ts: number): Promise<void> {
     this.db
       .prepare(
-        'UPDATE catalog_profiles SET hit_count = hit_count + 1, updated_at = ? WHERE cluster_id = ?'
+        'UPDATE catalog_profiles SET hit_count = hit_count + 1, updated_at = ? WHERE cluster_id = ?',
       )
       .run(ts, clusterId);
   }
@@ -826,14 +933,19 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           member_count = (SELECT COUNT(*) FROM catalog_members WHERE cluster_id = ? AND state = 'active'),
           episode_count_max = (SELECT IFNULL(MAX(episode_group_cnt), 0) FROM catalog_members WHERE cluster_id = ?),
           updated_at = ?
-         WHERE cluster_id = ?`
+         WHERE cluster_id = ?`,
       )
       .run(clusterId, clusterId, ts, clusterId);
   }
 
-  async getMember(sourceKey: string, vodId: string): Promise<CatalogMember | null> {
+  async getMember(
+    sourceKey: string,
+    vodId: string,
+  ): Promise<CatalogMember | null> {
     const row = this.db
-      .prepare('SELECT * FROM catalog_members WHERE source_key = ? AND vod_id = ?')
+      .prepare(
+        'SELECT * FROM catalog_members WHERE source_key = ? AND vod_id = ?',
+      )
       .get(sourceKey, vodId);
     return (row as CatalogMember) ?? null;
   }
@@ -861,7 +973,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           last_seen_at = excluded.last_seen_at,
           hit_count = catalog_members.hit_count + 1,
           miss_streak = 0,
-          state = 'active'`
+          state = 'active'`,
       )
       .run(
         m.source_key,
@@ -876,15 +988,20 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         m.last_seen_at,
         m.hit_count ?? 0,
         m.miss_streak ?? 0,
-        m.state ?? 'active'
+        m.state ?? 'active',
       );
   }
 
   /* ---------------- 外部 ID / 别名 / 标题索引 ---------------- */
 
-  async getExtId(type: string, value: string): Promise<CatalogExternalId | null> {
+  async getExtId(
+    type: string,
+    value: string,
+  ): Promise<CatalogExternalId | null> {
     const row = this.db
-      .prepare('SELECT * FROM catalog_external_ids WHERE id_type = ? AND id_value = ?')
+      .prepare(
+        'SELECT * FROM catalog_external_ids WHERE id_type = ? AND id_value = ?',
+      )
       .get(type, value);
     return (row as CatalogExternalId) ?? null;
   }
@@ -897,7 +1014,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          ON CONFLICT(id_type, id_value) DO UPDATE SET
            cluster_id = excluded.cluster_id,
            rating = COALESCE(excluded.rating, catalog_external_ids.rating),
-           vote_count = COALESCE(excluded.vote_count, catalog_external_ids.vote_count)`
+           vote_count = COALESCE(excluded.vote_count, catalog_external_ids.vote_count)`,
       )
       .run(
         e.id_type,
@@ -906,7 +1023,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         e.source_key ?? null,
         e.rating ?? null,
         e.vote_count ?? null,
-        e.created_at
+        e.created_at,
       );
   }
 
@@ -916,12 +1033,16 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       .all(clusterId) as CatalogExternalId[];
   }
 
-  async addAlias(aliasNorm: string, clusterId: string, aliasType: string): Promise<void> {
+  async addAlias(
+    aliasNorm: string,
+    clusterId: string,
+    aliasType: string,
+  ): Promise<void> {
     if (!aliasNorm) return;
     this.db
       .prepare(
         `INSERT INTO catalog_aliases (alias_norm, cluster_id, alias_type, created_at)
-         VALUES (?,?,?,?) ON CONFLICT(alias_norm, cluster_id) DO NOTHING`
+         VALUES (?,?,?,?) ON CONFLICT(alias_norm, cluster_id) DO NOTHING`,
       )
       .run(aliasNorm, clusterId, aliasType, Date.now());
     await this.addTitleIndex('alias', aliasNorm, clusterId);
@@ -931,26 +1052,35 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return (
       this.db
         .prepare(
-          "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'alias' AND key_value = ?"
+          "SELECT cluster_id FROM catalog_title_index WHERE key_type = 'alias' AND key_value = ?",
         )
         .all(aliasNorm) as Array<{ cluster_id: string }>
     ).map((r) => r.cluster_id);
   }
 
-  async addTitleIndex(keyType: string, keyValue: string, clusterId: string): Promise<void> {
+  async addTitleIndex(
+    keyType: string,
+    keyValue: string,
+    clusterId: string,
+  ): Promise<void> {
     if (!keyValue) return;
     this.db
       .prepare(
         `INSERT INTO catalog_title_index (key_type, key_value, cluster_id)
-         VALUES (?,?,?) ON CONFLICT(key_type, key_value, cluster_id) DO NOTHING`
+         VALUES (?,?,?) ON CONFLICT(key_type, key_value, cluster_id) DO NOTHING`,
       )
       .run(keyType, keyValue, clusterId);
   }
 
-  async findClustersByKey(keyType: string, keyValue: string): Promise<string[]> {
+  async findClustersByKey(
+    keyType: string,
+    keyValue: string,
+  ): Promise<string[]> {
     return (
       this.db
-        .prepare('SELECT cluster_id FROM catalog_title_index WHERE key_type = ? AND key_value = ?')
+        .prepare(
+          'SELECT cluster_id FROM catalog_title_index WHERE key_type = ? AND key_value = ?',
+        )
         .all(keyType, keyValue) as Array<{ cluster_id: string }>
     ).map((r) => r.cluster_id);
   }
@@ -981,7 +1111,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   private scoreCandidate(
     c: IngestCandidate,
     norm: NormalizedTitle,
-    p: CatalogProfile
+    p: CatalogProfile,
   ): { score: number; evidence: string[] } {
     let score = 0;
     const evidence: string[] = [];
@@ -1059,7 +1189,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const stmt = this.db.prepare(
       `SELECT 1 FROM catalog_cluster_people cp
        JOIN catalog_people pe ON pe.person_id = cp.person_id
-       WHERE cp.cluster_id = ? AND pe.norm_name = ? LIMIT 1`
+       WHERE cp.cluster_id = ? AND pe.norm_name = ? LIMIT 1`,
     );
     let hit = 0;
     for (const n of names.slice(0, 30)) {
@@ -1085,7 +1215,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           clusterId: byExt.cluster_id,
           score: 1,
           matchedOn: `${ext.type}:${ext.value}`,
-          needsReview: false
+          needsReview: false,
         };
       }
     }
@@ -1097,7 +1227,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         clusterId: '',
         score: 0,
         matchedOn: 'invalid-title',
-        needsReview: false
+        needsReview: false,
       };
     }
 
@@ -1106,7 +1236,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       .prepare(
         `SELECT * FROM catalog_profiles
          WHERE state = 'active' AND norm_title = ? AND season_token = ? AND year = ?
-         LIMIT 5`
+         LIMIT 5`,
       )
       .all(norm.normTitle, norm.seasonToken, norm.year) as CatalogProfile[];
     for (const p of exact) {
@@ -1116,7 +1246,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         clusterId: p.cluster_id,
         score: 1,
         matchedOn: 'normTitle+seasonToken+year',
-        needsReview: false
+        needsReview: false,
       };
     }
 
@@ -1126,7 +1256,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       alias: norm.aliases[0],
       prefix3: norm.prefix3,
       seasonToken: norm.seasonToken,
-      limit: 20
+      limit: 20,
     });
     for (const p of fuzzy) {
       if (p.norm_title !== norm.normTitle) continue;
@@ -1139,12 +1269,13 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         clusterId: p.cluster_id,
         score: 0.9,
         matchedOn: `normTitle+yearDiff${yearDiff}`,
-        needsReview: false
+        needsReview: false,
       };
     }
 
     // L4：打分
-    let best: { p: CatalogProfile; score: number; evidence: string[] } | null = null;
+    let best: { p: CatalogProfile; score: number; evidence: string[] } | null =
+      null;
     for (const p of fuzzy) {
       if (this.kindConflict(c, p)) continue;
       if (this.episodeConflict(p, c)) continue;
@@ -1152,7 +1283,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       const scored = this.scoreCandidate(
         c,
         { ...norm, kindHint: this.kindHint(c) } as NormalizedTitle,
-        p
+        p,
       );
       if (!best || scored.score > best.score) {
         best = { p, score: scored.score, evidence: scored.evidence };
@@ -1164,7 +1295,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         clusterId: best.p.cluster_id,
         score: best.score,
         matchedOn: 'scored',
-        needsReview: false
+        needsReview: false,
       };
     }
     if (best && best.score >= REVIEW_SCORE_FLOOR) {
@@ -1189,7 +1320,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
             region: normalizeMediaMeta(c.region, 'region'),
             language: normalizeMediaMeta(c.language, 'language'),
             actors: (c.actors ?? []).slice(0, 12),
-            directors: (c.directors ?? []).slice(0, 6)
+            directors: (c.directors ?? []).slice(0, 6),
           },
           existing: {
             cluster_id: best.p.cluster_id,
@@ -1199,12 +1330,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
             season_token: best.p.season_token,
             kind: best.p.kind,
             region: best.p.region,
-            language: best.p.language
+            language: best.p.language,
           },
-          score: best.score
+          score: best.score,
         }),
         status: 'pending',
-        created_at: now
+        created_at: now,
       });
       // 仍先建新档案，人工审核通过后再由 merge 流程合并
       return {
@@ -1213,7 +1344,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         score: best.score,
         matchedOn: 'scored-review-queued',
         needsReview: true,
-        reviewId
+        reviewId,
       };
     }
 
@@ -1222,7 +1353,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       clusterId: '',
       score: 0,
       matchedOn: 'no-match',
-      needsReview: false
+      needsReview: false,
     };
   }
 
@@ -1276,7 +1407,10 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     }
   }
 
-  private async withSavepoint<T>(depth: number, fn: () => Promise<T>): Promise<T> {
+  private async withSavepoint<T>(
+    depth: number,
+    fn: () => Promise<T>,
+  ): Promise<T> {
     const sp = `sp_${depth}_${(this.txSeq = (this.txSeq + 1) % 1e6)}`;
     this.db.exec(`SAVEPOINT ${sp}`);
     try {
@@ -1326,7 +1460,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         return {
           clusterId: '',
           decision: { ...decision, level: 'L5_NEW' },
-          created: false
+          created: false,
         };
       }
       clusterId = newId('pl');
@@ -1353,7 +1487,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         state: 'active',
         created_at: now,
         updated_at: now,
-        last_confirmed_at: 0
+        last_confirmed_at: 0,
       });
       await this.addTitleIndex('norm', norm.normTitle, clusterId);
       await this.addTitleIndex('prefix3', norm.prefix3, clusterId);
@@ -1373,7 +1507,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       last_seen_at: now,
       hit_count: 0,
       miss_streak: 0,
-      state: 'active'
+      state: 'active',
     });
 
     // 已有档案：CMS 的地区/语言/简介只补空，不覆盖豆瓣/TMDB 已写入的值；
@@ -1387,19 +1521,14 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
              language = COALESCE(language, ?),
              summary = COALESCE(summary, ?),
              remarks = COALESCE(?, remarks)
-           WHERE cluster_id = ?`
+           WHERE cluster_id = ?`,
         )
-        .run(
-          region,
-          language,
-          c.summary ?? null,
-          c.remarks ?? null,
-          clusterId
-        );
+        .run(region, language, c.summary ?? null, c.remarks ?? null, clusterId);
     }
     // CMS 自带的豆瓣评分随外部 ID 一起写入（§23）：之前用单独的 UPDATE 补写，
     // 但它先于下面的 addExtId 执行，新档案的外部 ID 行还不存在 → 评分被静默丢弃。
-    const cmsDoubanScore = c.doubanScore && c.doubanScore > 0 ? c.doubanScore : null;
+    const cmsDoubanScore =
+      c.doubanScore && c.doubanScore > 0 ? c.doubanScore : null;
 
     // CMS 侧的演员/导演（vod_actor/vod_director）也入库；不覆盖外部高优先级来源的标记
     if (c.actors?.length || c.directors?.length) {
@@ -1408,7 +1537,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         { actors: c.actors, directors: c.directors },
         [],
         'cms',
-        now
+        now,
       );
     }
 
@@ -1419,7 +1548,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         cluster_id: clusterId,
         source_key: c.sourceKey,
         rating: ext.type === 'douban' ? cmsDoubanScore : null,
-        created_at: now
+        created_at: now,
       });
       // 主外部 ID 也按可信度选择：douban > tmdb/其它（§4.6，充实元数据时优先取豆瓣）
       this.db
@@ -1427,7 +1556,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           `UPDATE catalog_profiles SET primary_ext_type = ?, primary_ext_id = ?
            WHERE cluster_id = ?
              AND (primary_ext_id IS NULL
-                  OR (primary_ext_type <> 'douban' AND ? = 'douban'))`
+                  OR (primary_ext_type <> 'douban' AND ? = 'douban'))`,
         )
         .run(ext.type, ext.value, clusterId, ext.type);
     }
@@ -1435,7 +1564,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     // 审核候选的 right_cluster 此时才存在，回填供人工审核后 merge 使用
     if (created && decision.reviewId) {
       this.db
-        .prepare('UPDATE catalog_review_queue SET right_cluster = ? WHERE review_id = ?')
+        .prepare(
+          'UPDATE catalog_review_queue SET right_cluster = ? WHERE review_id = ?',
+        )
         .run(clusterId, decision.reviewId);
     }
 
@@ -1451,9 +1582,15 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
 
   /* ---------------- 档案状态变更 ---------------- */
 
-  async setProfileState(clusterId: string, state: string, ts: number): Promise<void> {
+  async setProfileState(
+    clusterId: string,
+    state: string,
+    ts: number,
+  ): Promise<void> {
     this.db
-      .prepare('UPDATE catalog_profiles SET state = ?, updated_at = ? WHERE cluster_id = ?')
+      .prepare(
+        'UPDATE catalog_profiles SET state = ?, updated_at = ? WHERE cluster_id = ?',
+      )
       .run(state, ts, clusterId);
   }
 
@@ -1461,12 +1598,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     sourceKey: string,
     vodId: string,
     toClusterId: string,
-    ts: number
+    ts: number,
   ): Promise<void> {
     this.db
       .prepare(
         `UPDATE catalog_members SET cluster_id = ?, last_seen_at = ?, state = 'active', miss_streak = 0
-         WHERE source_key = ? AND vod_id = ?`
+         WHERE source_key = ? AND vod_id = ?`,
       )
       .run(toClusterId, ts, sourceKey, vodId);
   }
@@ -1502,7 +1639,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           stale_count = excluded.stale_count,
           last_run_at = excluded.last_run_at,
           last_status = excluded.last_status,
-          last_error = excluded.last_error`
+          last_error = excluded.last_error`,
       )
       .run(
         s.source_key,
@@ -1516,7 +1653,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         s.stale_count ?? 0,
         s.last_run_at ?? 0,
         s.last_status ?? null,
-        s.last_error ?? null
+        s.last_error ?? null,
       );
   }
 
@@ -1528,7 +1665,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         `INSERT INTO catalog_review_queue
           (review_id, kind, left_cluster, right_cluster, score, evidence, status, created_at)
          VALUES (?,?,?,?,?,?,?,?)
-         ON CONFLICT(review_id) DO NOTHING`
+         ON CONFLICT(review_id) DO NOTHING`,
       )
       .run(
         r.review_id,
@@ -1538,43 +1675,47 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         r.score,
         r.evidence,
         r.status ?? 'pending',
-        r.created_at
+        r.created_at,
       );
   }
 
   async listReviews(
     status: string,
     limit: number,
-    offset: number
+    offset: number,
   ): Promise<CatalogReviewItem[]> {
     return this.db
       .prepare(
-        'SELECT * FROM catalog_review_queue WHERE status = ? ORDER BY score DESC, created_at DESC LIMIT ? OFFSET ?'
+        'SELECT * FROM catalog_review_queue WHERE status = ? ORDER BY score DESC, created_at DESC LIMIT ? OFFSET ?',
       )
       .all(status, limit, offset) as CatalogReviewItem[];
   }
 
   async countReviews(status: string): Promise<number> {
     const row = this.db
-      .prepare('SELECT COUNT(*) AS c FROM catalog_review_queue WHERE status = ?')
+      .prepare(
+        'SELECT COUNT(*) AS c FROM catalog_review_queue WHERE status = ?',
+      )
       .get(status);
     return Number((row as { c: number })?.c ?? 0);
   }
 
   async getReview(reviewId: string): Promise<CatalogReviewItem | null> {
-    const row = this.db.prepare('SELECT * FROM catalog_review_queue WHERE review_id = ?').get(reviewId);
+    const row = this.db
+      .prepare('SELECT * FROM catalog_review_queue WHERE review_id = ?')
+      .get(reviewId);
     return (row as CatalogReviewItem) ?? null;
   }
 
   async decideReview(
     reviewId: string,
     status: 'approved' | 'rejected',
-    actor: string
+    actor: string,
   ): Promise<CatalogReviewItem | null> {
     const now = Date.now();
     this.db
       .prepare(
-        'UPDATE catalog_review_queue SET status = ?, decided_by = ?, decided_at = ? WHERE review_id = ?'
+        'UPDATE catalog_review_queue SET status = ?, decided_by = ?, decided_at = ? WHERE review_id = ?',
       )
       .run(status, actor, now, reviewId);
     return this.getReview(reviewId);
@@ -1595,7 +1736,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     this.db
       .prepare(
         `INSERT INTO catalog_merge_log (log_id, action, from_id, to_id, score, snapshot, actor, created_at)
-         VALUES (?,?,?,?,?,?,?,?)`
+         VALUES (?,?,?,?,?,?,?,?)`,
       )
       .run(
         entry.logId,
@@ -1605,7 +1746,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         entry.score ?? null,
         entry.snapshot,
         entry.actor,
-        entry.createdAt
+        entry.createdAt,
       );
   }
 
@@ -1626,40 +1767,50 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return (row as any) ?? null;
   }
 
-  async listMergeLogs(limit = 50): Promise<Array<{
-    log_id: string;
-    action: string;
-    from_id: string;
-    to_id: string;
-    score: number | null;
-    actor: string;
-    created_at: number;
-    undone: number;
-  }>> {
+  async listMergeLogs(limit = 50): Promise<
+    Array<{
+      log_id: string;
+      action: string;
+      from_id: string;
+      to_id: string;
+      score: number | null;
+      actor: string;
+      created_at: number;
+      undone: number;
+    }>
+  > {
     return this.db
       .prepare(
-        'SELECT log_id, action, from_id, to_id, score, actor, created_at, undone FROM catalog_merge_log ORDER BY created_at DESC LIMIT ?'
+        'SELECT log_id, action, from_id, to_id, score, actor, created_at, undone FROM catalog_merge_log ORDER BY created_at DESC LIMIT ?',
       )
       .all(Math.max(1, Math.min(limit, 200))) as any[];
   }
 
-  async markMergeLogUndone(logId: string, actor: string, ts: number): Promise<void> {
+  async markMergeLogUndone(
+    logId: string,
+    actor: string,
+    ts: number,
+  ): Promise<void> {
     this.db
-      .prepare('UPDATE catalog_merge_log SET undone = 1, actor = ? WHERE log_id = ?')
+      .prepare(
+        'UPDATE catalog_merge_log SET undone = 1, actor = ? WHERE log_id = ?',
+      )
       .run(`${actor}(undo@${ts})`, logId);
   }
 
   /* ---------------- 元信息 ---------------- */
 
   async getMeta(key: string): Promise<string | null> {
-    const row = this.db.prepare('SELECT value FROM catalog_meta WHERE key = ?').get(key);
+    const row = this.db
+      .prepare('SELECT value FROM catalog_meta WHERE key = ?')
+      .get(key);
     return row ? String((row as { value: string }).value) : null;
   }
 
   async setMeta(key: string, value: string): Promise<void> {
     this.db
       .prepare(
-        'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        'INSERT INTO catalog_meta (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
       )
       .run(key, value);
   }
@@ -1670,7 +1821,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     sourceKey: string,
     now: number,
     staleAfterMs: number,
-    deadAfterMs: number
+    deadAfterMs: number,
   ): Promise<{ stale: number; dead: number }> {
     const staleCut = now - staleAfterMs;
     const deadCut = now - deadAfterMs;
@@ -1679,21 +1830,21 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const r1 = this.db
       .prepare(
         `UPDATE catalog_members SET state = 'stale'
-         WHERE source_key = ? AND state = 'active' AND last_seen_at < ?`
+         WHERE source_key = ? AND state = 'active' AND last_seen_at < ?`,
       )
       .run(sourceKey, staleCut);
     // stale 且更久未见 → dead
     const r2 = this.db
       .prepare(
         `UPDATE catalog_members SET state = 'dead'
-         WHERE source_key = ? AND state = 'stale' AND last_seen_at < ?`
+         WHERE source_key = ? AND state = 'stale' AND last_seen_at < ?`,
       )
       .run(sourceKey, deadCut);
 
     // 受影响 cluster 重算 active 计数
     const affected = this.db
       .prepare(
-        `SELECT DISTINCT cluster_id FROM catalog_members WHERE source_key = ? AND state IN ('stale','dead')`
+        `SELECT DISTINCT cluster_id FROM catalog_members WHERE source_key = ? AND state IN ('stale','dead')`,
       )
       .all(sourceKey) as Array<{ cluster_id: string }>;
     for (const a of affected) {
@@ -1708,81 +1859,128 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         `UPDATE catalog_profiles SET
           member_count = (SELECT COUNT(*) FROM catalog_members WHERE cluster_id = ? AND state = 'active'),
           updated_at = ?
-         WHERE cluster_id = ?`
+         WHERE cluster_id = ?`,
       )
       .run(clusterId, ts, clusterId);
   }
 
   /* ---------------- 档案检索（只读） ---------------- */
 
+  /**
+   * 关键词 → cluster_id 候选集（CATALOG_DECISIONS §30）。
+   * 拆成多条可走索引的小查询（前缀用范围写法，中缀 LIKE 依赖覆盖索引），
+   * 而不是单条跨列大 OR —— 后者会让优化器放弃索引做全表扫描（实测 3.5~5.5s）。
+   * 返回的 id 会被 searchProfiles / searchProfilesFiltered / listProfileFacets 共用。
+   */
+  private collectKeywordClusters(q: string): string[] {
+    // 检索面板会同时请求 /api/catalog/search 与 /api/catalog/facets，
+    // 同一关键词的候选解析做短 TTL 缓存，避免重复扫描（§30）。
+    // 候选上限与调用方的分页大小无关，因此两个请求可以复用同一份结果。
+    const cached = this.keywordClusterCache.get(q);
+    if (cached && cached.expireAt > Date.now()) return cached.ids;
+    const norm = normalizeTitle(q).normTitle;
+    const like = `%${q.replace(/[%_]/g, (c) => `\\${c}`)}%`;
+    const limit = KEYWORD_CLUSTER_BUDGET;
+    const ids: Set<string> = new Set();
+    const collect = (sql: string, ...params: unknown[]) => {
+      if (ids.size >= limit) return;
+      for (const r of this.db.prepare(sql).all(...params) as Array<{
+        cluster_id: string;
+      }>) {
+        ids.add(r.cluster_id);
+        if (ids.size >= limit) break;
+      }
+    };
+
+    // 第 1 层：等值 + 前缀（范围写法走索引，实测 0~2ms）。前缀不加 state 条件，
+    // 加上后优化器会改走 idx_cp_browse 扫全部 active 档案（≈13s）；state 由回表统一过滤。
+    const upper = `${norm}\u{10FFFF}`;
+    if (norm) {
+      collect(
+        `SELECT cluster_id FROM catalog_aliases WHERE alias_norm >= ? AND alias_norm < ? LIMIT ?`,
+        norm,
+        upper,
+        limit,
+      );
+      collect(
+        `SELECT cluster_id FROM catalog_title_index WHERE key_value >= ? AND key_value < ? LIMIT ?`,
+        norm,
+        upper,
+        limit,
+      );
+      collect(
+        `SELECT cluster_id FROM catalog_profiles
+         WHERE norm_title >= ? AND norm_title < ?
+         ORDER BY hit_count DESC LIMIT ?`,
+        norm,
+        upper,
+        limit,
+      );
+      collect(
+        `SELECT cp.cluster_id FROM catalog_cluster_people cp
+         JOIN catalog_people pe ON pe.person_id = cp.person_id
+         WHERE pe.norm_name = ? LIMIT ?`,
+        norm,
+        limit,
+      );
+    }
+    // 第 2 层：中缀匹配。即使命中也要全量扫覆盖索引（91k 条 ≈ 400ms/条，合计 ≈2s），
+    // 因此只在第 1 层结果不足时才跑——标题检索绝大多数是前缀命中，中缀主要兜住
+    // "只记得中间几个字"和演员名这类情况（§30）。
+    if (ids.size < KEYWORD_PREFIX_ENOUGH) {
+      collect(
+        `SELECT cluster_id FROM catalog_profiles WHERE norm_title LIKE ? ESCAPE '\\' LIMIT ?`,
+        like,
+        limit,
+      );
+      collect(
+        `SELECT cluster_id FROM catalog_profiles WHERE canonical_title LIKE ? ESCAPE '\\' LIMIT ?`,
+        like,
+        limit,
+      );
+      collect(
+        `SELECT cluster_id FROM catalog_title_index WHERE key_value LIKE ? ESCAPE '\\' LIMIT ?`,
+        like,
+        limit,
+      );
+      // 关键词同时匹配人物名（演员/导演）：输入"周星驰"可直接检索其参演作品
+      collect(
+        `SELECT cp.cluster_id FROM catalog_cluster_people cp
+         JOIN catalog_people pe ON pe.person_id = cp.person_id
+         WHERE pe.norm_name LIKE ? ESCAPE '\\' LIMIT ?`,
+        like,
+        limit,
+      );
+    }
+    const result = [...ids];
+    if (this.keywordClusterCache.size >= 128) this.keywordClusterCache.clear();
+    this.keywordClusterCache.set(q, {
+      ids: result,
+      expireAt: Date.now() + KEYWORD_CACHE_TTL_MS,
+    });
+    return result;
+  }
+
   searchProfiles(query: string, limit = 20): CatalogSearchHit[] {
     const q = query.trim();
     if (!q) return [];
-    const norm = normalizeTitle(q).normTitle;
-    const like = `%${q.replace(/[%_]/g, (c) => `\\${c}`)}%`;
     const cap = Math.max(1, Math.min(limit, 50));
-    const ids = new Set<string>();
+    const ids = this.collectKeywordClusters(q);
+    if (ids.length === 0) return [];
 
-    const aliasRows = this.db
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = this.db
       .prepare(
-        `SELECT cluster_id FROM catalog_aliases
-         WHERE alias_norm = ? OR alias_norm LIKE ?
-         LIMIT ?`
+        `SELECT ${profileHitColumns('catalog_profiles')}
+         FROM catalog_profiles
+         WHERE state = 'active' AND cluster_id IN (${placeholders})`,
       )
-      .all(norm, `${norm}%`, cap) as Array<{ cluster_id: string }>;
-    for (const r of aliasRows) ids.add(r.cluster_id);
+      .all(...ids) as ProfileSearchRow[];
 
-    const indexRows = this.db
-      .prepare(
-        `SELECT cluster_id FROM catalog_title_index
-         WHERE key_value = ? OR key_value LIKE ?
-         LIMIT ?`
-      )
-      .all(norm, `${norm}%`, cap) as Array<{ cluster_id: string }>;
-    for (const r of indexRows) ids.add(r.cluster_id);
-
-    const profileRows = this.db
-      .prepare(
-        `SELECT cluster_id FROM catalog_profiles
-         WHERE norm_title = ? OR norm_title LIKE ? OR canonical_title LIKE ?
-         ORDER BY hit_count DESC, updated_at DESC LIMIT ?`
-      )
-      .all(norm, `${norm}%`, like, cap) as Array<{ cluster_id: string }>;
-    for (const r of profileRows) ids.add(r.cluster_id);
-
-    // 关键词同时匹配人物名（演员/导演）：输入"周星驰"可直接检索其参演作品
-    const peopleRows = this.db
-      .prepare(
-        `SELECT cp.cluster_id FROM catalog_cluster_people cp
-         JOIN catalog_people pe ON pe.person_id = cp.person_id
-         WHERE pe.norm_name LIKE ? ESCAPE '\\'
-         LIMIT ?`
-      )
-      .all(like, cap) as Array<{ cluster_id: string }>;
-    for (const r of peopleRows) ids.add(r.cluster_id);
-
-    if (ids.size === 0) return [];
-
-    const profileStmt = this.db.prepare(
-      `SELECT ${profileHitColumns('catalog_profiles')}
-       FROM catalog_profiles WHERE cluster_id = ? AND state = 'active'`
+    const hits = this.buildHits(rows);
+    hits.sort(
+      (a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount,
     );
-    const memberStmt = this.db.prepare(
-      `SELECT source_key, vod_id, raw_title, remarks FROM catalog_members
-       WHERE cluster_id = ? AND state = 'active'
-       ORDER BY has_ext_id DESC, hit_count DESC LIMIT 50`
-    );
-
-    const hits: CatalogSearchHit[] = [];
-    for (const clusterId of ids) {
-      const p = profileStmt.get(clusterId) as ProfileSearchRow | undefined;
-      if (!p) continue;
-      const members = memberStmt.all(clusterId) as CatalogSearchHit['members'];
-      if (members.length === 0) continue;
-      hits.push(toSearchHit(p, members));
-    }
-
-    hits.sort((a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount);
     return hits.slice(0, cap);
   }
 
@@ -1834,14 +2032,16 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         .prepare(
           `SELECT cp.cluster_id FROM catalog_cluster_people cp
            JOIN catalog_people pe ON pe.person_id = cp.person_id
-           WHERE pe.norm_name = ?${role ? ' AND cp.role = ?' : ''} LIMIT 1`
+           WHERE pe.norm_name = ?${role ? ' AND cp.role = ?' : ''} LIMIT 1`,
         )
-        .get(...(role ? [norm, role] : [norm])) as { cluster_id: string } | undefined;
+        .get(...(role ? [norm, role] : [norm])) as
+        | { cluster_id: string }
+        | undefined;
       if (exact) {
         join.push(
           `EXISTS (SELECT 1 FROM catalog_cluster_people cp
             JOIN catalog_people pe ON pe.person_id = cp.person_id
-            WHERE cp.cluster_id = p.cluster_id AND pe.norm_name = ?${role ? ' AND cp.role = ?' : ''})`
+            WHERE cp.cluster_id = p.cluster_id AND pe.norm_name = ?${role ? ' AND cp.role = ?' : ''})`,
         );
         joinParams.push(...(role ? [norm, role] : [norm]));
         return true;
@@ -1850,7 +2050,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       join.push(
         `EXISTS (SELECT 1 FROM catalog_cluster_people cp
           JOIN catalog_people pe ON pe.person_id = cp.person_id
-          WHERE cp.cluster_id = p.cluster_id AND pe.norm_name LIKE ? ESCAPE '\\'${role ? ' AND cp.role = ?' : ''})`
+          WHERE cp.cluster_id = p.cluster_id AND pe.norm_name LIKE ? ESCAPE '\\'${role ? ' AND cp.role = ?' : ''})`,
       );
       joinParams.push(...(role ? [like, role] : [like]));
       return true;
@@ -1865,21 +2065,21 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           .prepare(
             `SELECT ct.cluster_id FROM catalog_cluster_tags ct
              JOIN catalog_tags t ON t.tag_id = ct.tag_id
-             WHERE t.norm_tag = ? LIMIT 1`
+             WHERE t.norm_tag = ? LIMIT 1`,
           )
           .get(norm) as { cluster_id: string } | undefined;
         if (exact) {
           join.push(
             `EXISTS (SELECT 1 FROM catalog_cluster_tags ct
               JOIN catalog_tags t ON t.tag_id = ct.tag_id
-              WHERE ct.cluster_id = p.cluster_id AND t.norm_tag = ?)`
+              WHERE ct.cluster_id = p.cluster_id AND t.norm_tag = ?)`,
           );
           joinParams.push(norm);
         } else {
           join.push(
             `EXISTS (SELECT 1 FROM catalog_cluster_tags ct
               JOIN catalog_tags t ON t.tag_id = ct.tag_id
-              WHERE ct.cluster_id = p.cluster_id AND t.norm_tag LIKE ? ESCAPE '\\')`
+              WHERE ct.cluster_id = p.cluster_id AND t.norm_tag LIKE ? ESCAPE '\\')`,
           );
           joinParams.push(`%${norm.replace(/[%_]/g, (c) => `\\${c}`)}%`);
         }
@@ -1888,20 +2088,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
 
     const kw = (q.query ?? '').trim();
     if (kw) {
-      const norm = normalizeTitle(kw).normTitle;
-      const like = `%${kw.replace(/[%_]/g, (c) => `\\${c}`)}%`;
-      // 关键词同时匹配标题/别名索引与人物名（演员/导演）
-      where.push(
-        `(p.norm_title = ? OR p.norm_title LIKE ? ESCAPE '\\' OR p.canonical_title LIKE ? ESCAPE '\\'
-          OR EXISTS (SELECT 1 FROM catalog_title_index ti
-                     WHERE ti.cluster_id = p.cluster_id
-                       AND (ti.key_value = ? OR ti.key_value LIKE ? ESCAPE '\\'))
-          OR EXISTS (SELECT 1 FROM catalog_cluster_people cp
-                     JOIN catalog_people pe ON pe.person_id = cp.person_id
-                     WHERE cp.cluster_id = p.cluster_id
-                       AND pe.norm_name LIKE ? ESCAPE '\\'))`
-      );
-      whereParams.push(norm, `${norm}%`, like, norm, `${norm}%`, like);
+      // 关键词先解析成候选 cluster_id（走索引的小查询），再 IN 过滤；
+      // 单条跨列大 OR 会让优化器放弃索引全表扫描（§30）
+      const ids = this.collectKeywordClusters(kw);
+      if (ids.length === 0) return [];
+      where.push(`p.cluster_id IN (${ids.map(() => '?').join(',')})`);
+      whereParams.push(...ids);
     }
 
     // 空条件即 browse 模式：按热度返回全库分页
@@ -1915,7 +2107,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       .prepare(sql)
       .all(...whereParams, ...joinParams, cap, offset) as ProfileSearchRow[];
     const hits = this.buildHits(rows);
-    hits.sort((a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount);
+    hits.sort(
+      (a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount,
+    );
     return hits;
   }
 
@@ -1925,7 +2119,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
    */
   listProfileFacets(
     kind: string,
-    query?: string
+    query?: string,
   ): {
     typeNames: Array<{ name: string; count: number }>;
     years: Array<{ name: string; count: number }>;
@@ -1940,27 +2134,43 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     }
     const kw = (query ?? '').trim();
     if (kw) {
-      const norm = normalizeTitle(kw).normTitle;
-      const like = `%${kw.replace(/[%_]/g, (c) => `\\${c}`)}%`;
-      where.push(
-        `(p.norm_title LIKE ? ESCAPE '\\' OR p.canonical_title LIKE ? ESCAPE '\\')`
-      );
-      params.push(`${norm}%`, like);
+      // 与检索共用关键词解析：避免 facet 聚合再做一次无索引的全表 LIKE 扫描（§30）
+      const ids = this.collectKeywordClusters(kw);
+      if (ids.length === 0) {
+        return { typeNames: [], years: [], regions: [], languages: [] };
+      }
+      where.push(`p.cluster_id IN (${ids.map(() => '?').join(',')})`);
+      params.push(...ids);
     }
     const base = `FROM catalog_profiles p WHERE ${where.join(' AND ')}`;
 
-    const group = (expr: string, extra = ''): Array<{ name: string; count: number }> =>
+    const group = (
+      expr: string,
+      extra = '',
+    ): Array<{ name: string; count: number }> =>
       this.db
         .prepare(
-          `SELECT ${expr} AS name, COUNT(*) AS count ${base} ${extra} LIMIT 40`
+          `SELECT ${expr} AS name, COUNT(*) AS count ${base} ${extra} LIMIT 40`,
         )
         .all(...params) as Array<{ name: string; count: number }>;
 
     return {
-      typeNames: group('p.type_name', "AND p.type_name IS NOT NULL AND p.type_name <> '' GROUP BY p.type_name ORDER BY count DESC"),
-      years: group('CAST(p.year AS TEXT)', 'AND p.year IS NOT NULL AND p.year > 0 GROUP BY p.year ORDER BY p.year DESC'),
-      regions: group('p.region', "AND p.region IS NOT NULL AND p.region <> '' GROUP BY p.region ORDER BY count DESC"),
-      languages: group('p.language', "AND p.language IS NOT NULL AND p.language <> '' GROUP BY p.language ORDER BY count DESC")
+      typeNames: group(
+        'p.type_name',
+        "AND p.type_name IS NOT NULL AND p.type_name <> '' GROUP BY p.type_name ORDER BY count DESC",
+      ),
+      years: group(
+        'CAST(p.year AS TEXT)',
+        'AND p.year IS NOT NULL AND p.year > 0 GROUP BY p.year ORDER BY p.year DESC',
+      ),
+      regions: group(
+        'p.region',
+        "AND p.region IS NOT NULL AND p.region <> '' GROUP BY p.region ORDER BY count DESC",
+      ),
+      languages: group(
+        'p.language',
+        "AND p.language IS NOT NULL AND p.language <> '' GROUP BY p.language ORDER BY count DESC",
+      ),
     };
   }
 
@@ -1977,7 +2187,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          WHERE p.state = 'active' AND p.kind = ? AND p.type_name IS NOT NULL AND p.type_name <> ''
          GROUP BY p.type_name
          ORDER BY count DESC
-         LIMIT 50`
+         LIMIT 50`,
       )
       .all(kind) as Array<{ name: string; count: number }>;
     return rows;
@@ -1987,11 +2197,13 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const memberStmt = this.db.prepare(
       `SELECT source_key, vod_id, raw_title, remarks FROM catalog_members
        WHERE cluster_id = ? AND state = 'active'
-       ORDER BY has_ext_id DESC, hit_count DESC LIMIT 50`
+       ORDER BY has_ext_id DESC, hit_count DESC LIMIT 50`,
     );
     const hits: CatalogSearchHit[] = [];
     for (const p of rows) {
-      const members = memberStmt.all(p.cluster_id) as CatalogSearchHit['members'];
+      const members = memberStmt.all(
+        p.cluster_id,
+      ) as CatalogSearchHit['members'];
       if (members.length === 0) continue;
       hits.push(toSearchHit(p, members));
     }
@@ -1999,7 +2211,10 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   }
 
   /** 人物名自动补全（按关联档案数排序） */
-  listPersonSuggestions(prefix: string, limit = 10): Array<{ name: string; count: number }> {
+  listPersonSuggestions(
+    prefix: string,
+    limit = 10,
+  ): Array<{ name: string; count: number }> {
     const p = normPersonName(prefix);
     if (!p) return [];
     const cap = Math.max(1, Math.min(limit, 30));
@@ -2010,7 +2225,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          JOIN catalog_cluster_people cp ON cp.person_id = pe.person_id
          JOIN catalog_profiles p ON p.cluster_id = cp.cluster_id AND p.state = 'active'
          WHERE pe.norm_name LIKE ? ESCAPE '\\'
-         GROUP BY pe.person_id ORDER BY count DESC, pe.name LIMIT ?`
+         GROUP BY pe.person_id ORDER BY count DESC, pe.name LIMIT ?`,
       )
       .all(`${p.replace(/[%_]/g, (c) => `\\${c}`)}%`, cap) as Array<{
       name: string;
@@ -2020,7 +2235,10 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   }
 
   /** 标签自动补全（按关联档案数排序） */
-  listTagSuggestions(prefix: string, limit = 10): Array<{ name: string; count: number }> {
+  listTagSuggestions(
+    prefix: string,
+    limit = 10,
+  ): Array<{ name: string; count: number }> {
     const p = normTagName(prefix);
     if (!p) return [];
     const cap = Math.max(1, Math.min(limit, 50));
@@ -2031,7 +2249,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
          JOIN catalog_cluster_tags ct ON ct.tag_id = t.tag_id
          JOIN catalog_profiles p ON p.cluster_id = ct.cluster_id AND p.state = 'active'
          WHERE t.norm_tag LIKE ? ESCAPE '\\'
-         GROUP BY t.tag_id ORDER BY count DESC, t.name LIMIT ?`
+         GROUP BY t.tag_id ORDER BY count DESC, t.name LIMIT ?`,
       )
       .all(`${p.replace(/[%_]/g, (c) => `\\${c}`)}%`, cap) as Array<{
       name: string;
@@ -2065,7 +2283,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
           type = COALESCE(excluded.type, user_media_records.type),
           origin = COALESCE(excluded.origin, user_media_records.origin),
           search_title = COALESCE(excluded.search_title, user_media_records.search_title),
-          updated_at = excluded.updated_at`
+          updated_at = excluded.updated_at`,
       )
       .run(
         r.username,
@@ -2086,18 +2304,18 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         r.origin ?? null,
         r.search_title ?? null,
         r.created_at,
-        r.updated_at
+        r.updated_at,
       );
   }
 
   async listUserRecords(
     username: string,
     kind: string,
-    limit: number
+    limit: number,
   ): Promise<UserMediaRecord[]> {
     return this.db
       .prepare(
-        'SELECT * FROM user_media_records WHERE username = ? AND kind = ? ORDER BY updated_at DESC LIMIT ?'
+        'SELECT * FROM user_media_records WHERE username = ? AND kind = ? ORDER BY updated_at DESC LIMIT ?',
       )
       .all(username, kind, limit) as UserMediaRecord[];
   }
@@ -2105,39 +2323,49 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
   async getUserRecord(
     username: string,
     clusterId: string,
-    kind: string
+    kind: string,
   ): Promise<UserMediaRecord | null> {
     const row = this.db
       .prepare(
-        'SELECT * FROM user_media_records WHERE username = ? AND cluster_id = ? AND kind = ?'
+        'SELECT * FROM user_media_records WHERE username = ? AND cluster_id = ? AND kind = ?',
       )
       .get(username, clusterId, kind);
     return (row as UserMediaRecord) ?? null;
   }
 
-  async deleteUserRecord(username: string, clusterId: string, kind: string): Promise<void> {
+  async deleteUserRecord(
+    username: string,
+    clusterId: string,
+    kind: string,
+  ): Promise<void> {
     this.db
       .prepare(
-        'DELETE FROM user_media_records WHERE username = ? AND cluster_id = ? AND kind = ?'
+        'DELETE FROM user_media_records WHERE username = ? AND cluster_id = ? AND kind = ?',
       )
       .run(username, clusterId, kind);
   }
 
-  async mapRecordKey(oldKey: string, clusterId: string, resolved: boolean): Promise<void> {
+  async mapRecordKey(
+    oldKey: string,
+    clusterId: string,
+    resolved: boolean,
+  ): Promise<void> {
     this.db
       .prepare(
         `INSERT INTO catalog_record_map (old_key, cluster_id, resolved, created_at)
          VALUES (?,?,?,?) ON CONFLICT(old_key) DO UPDATE SET
-           cluster_id = excluded.cluster_id, resolved = excluded.resolved`
+           cluster_id = excluded.cluster_id, resolved = excluded.resolved`,
       )
       .run(oldKey, clusterId, resolved ? 1 : 0, Date.now());
   }
 
   async lookupRecordKey(
-    oldKey: string
+    oldKey: string,
   ): Promise<{ cluster_id: string; resolved: number } | null> {
     const row = this.db
-      .prepare('SELECT cluster_id, resolved FROM catalog_record_map WHERE old_key = ?')
+      .prepare(
+        'SELECT cluster_id, resolved FROM catalog_record_map WHERE old_key = ?',
+      )
       .get(oldKey);
     return (row as { cluster_id: string; resolved: number }) ?? null;
   }
@@ -2153,16 +2381,24 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       enabled: true,
       dbType: this.dialect,
       cacheType: 'unknown',
-      profiles: count("SELECT COUNT(*) AS c FROM catalog_profiles WHERE state = 'active'"),
-      members: count("SELECT COUNT(*) AS c FROM catalog_members WHERE state = 'active'"),
+      profiles: count(
+        "SELECT COUNT(*) AS c FROM catalog_profiles WHERE state = 'active'",
+      ),
+      members: count(
+        "SELECT COUNT(*) AS c FROM catalog_members WHERE state = 'active'",
+      ),
       externalIds: count('SELECT COUNT(*) AS c FROM catalog_external_ids'),
       aliases: count('SELECT COUNT(*) AS c FROM catalog_aliases'),
-      pendingReviews: count("SELECT COUNT(*) AS c FROM catalog_review_queue WHERE status = 'pending'"),
+      pendingReviews: count(
+        "SELECT COUNT(*) AS c FROM catalog_review_queue WHERE status = 'pending'",
+      ),
       people: count('SELECT COUNT(*) AS c FROM catalog_people'),
       tags: count('SELECT COUNT(*) AS c FROM catalog_tags'),
-      sources: this.db.prepare('SELECT * FROM catalog_source_state').all() as CatalogSourceState[],
+      sources: this.db
+        .prepare('SELECT * FROM catalog_source_state')
+        .all() as CatalogSourceState[],
       normVersion: normMeta ? Number.parseInt(normMeta, 10) : normVersion(),
-      builtAt: built ? Number.parseInt(built, 10) : undefined
+      builtAt: built ? Number.parseInt(built, 10) : undefined,
     };
   }
 

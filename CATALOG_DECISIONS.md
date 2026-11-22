@@ -576,3 +576,52 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 
 验证：`tsc --noEmit` 0 error；新增 `src/lib/__tests__/shortdrama-categories.test.ts` 6 个用例（跨源同名聚合、跨源 id 冲突不误合并、kind 缺失走关键词且 adult 优先、禁用源/停用映射被排除并按覆盖源数排序、按名查回 binding 的 api↔typeId 配对、`mapWireItem` 字段映射）全绿。
 宿主机（3000）与 Docker（2999）实测一致：`GET /api/shortdrama/categories` 返回 **21 个去重后的规范分类**（`短剧`×7 源、`古装仙侠`×7、`反转爽剧`×5…），**没有任何综艺/动漫类目**；`list?category=短剧` 返回 20 条全是短剧、`hasMore: true`；`recommend?size=8` 返回 8 条；`search` 正常。浏览器实测：短剧页分类标签从重复的一堆变成 21 个唯一按钮、内容全是短剧；点击「电影」导航后 `.nav-progress-bar` 立刻 `data-pending` + `opacity: 1`，跳转完成后自动归零。
+
+## 30. 站点搜索 10s+ 且「必须点第二次」：检索/facet SQL 无索引可用 + 同步查询独占事件循环
+
+用户反馈：「docker 部署之后我用 https://www.hdtvsite.com/ 访问搜索速度太慢（10s 以上）并且不跳转，要点击第二次才会有搜索结果」。
+
+### 30.1 定位：瓶颈不在「回源」，在本地 SQLite
+
+面板固定请求 `mode=catalog`（跳过所有源回源），所以外部 API 与网络都无关。对生产库（91,897 档案 / 239,528 人物 / 599,100 关系）逐条计时：
+
+| 查询                                                 | 修复前      | `EXPLAIN QUERY PLAN`                                                            |
+| ---------------------------------------------------- | ----------- | ------------------------------------------------------------------------------- |
+| `listProfileFacets` 的单个 `GROUP BY`（type/year/…） | **9~10.5s** | `SEARCH p USING INDEX idx_cp_browse (state=?)` + `USE TEMP B-TREE FOR GROUP BY` |
+| `canonical_title LIKE '%完美世界%'`                  | **3.5s**    | 全表扫描                                                                        |
+| `norm_title LIKE '%x%'`                              | **5.5s**    | 全表扫描                                                                        |
+| `pe.norm_name LIKE '%x%'`                            | **0.9s**    | 全表扫描                                                                        |
+| `searchProfilesFiltered` 的跨列大 OR                 | **3.9s**    | 优化器放弃索引                                                                  |
+
+`/api/catalog/facets` 一条请求里串了四个聚合 → 实测 **34~56s**。
+
+关键机制：`node:sqlite`（`DatabaseSync`）的查询是**同步、独占事件循环**的。面板在同一个 effect 周期并发发 `/api/catalog/search` 与 `/api/catalog/facets`，慢的那条会把同进程的另一条请求一起排队。实测两条并发时：墙钟 56s，与 facet 单条耗时（55.6s）几乎相同，search 被完全堵住。这既解释「10s 以上」，也解释「要点第二次才有结果」——第二次点击时上一轮已经跑完。
+
+### 30.2 决策
+
+| #   | 决策                                                                                                                                                                                                                                                                                                                                                              | 说明                                                                                                                                                |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1  | `initTables()` 的版本化迁移块新增 9 个索引：`idx_cp_normtitle_cov(norm_title, season_token, cluster_id)`、`idx_cp_title_cov(canonical_title, cluster_id)`、`idx_cp_people_name_cov(norm_name, person_id)`、`idx_cti_kv_cov(key_value, cluster_id)`、`idx_ca_alias_cov(alias_norm, cluster_id)`，以及 facet 用的 `idx_cp_fx_type/year/region/lang(state, kind, X)` | 覆盖索引把中缀 `LIKE '%x%'` 从全表扫描（5524ms）降到索引扫描（**400ms**）；facet 聚合 8857ms → **10ms**。建索引总成本约 1s                          |
+| S2  | 迁移由 `catalog_meta.search_index_version` 版本号驱动，**全部 DDL 成功才写版本戳**                                                                                                                                                                                                                                                                                | 启动时若被同步任务的写锁打断（`SQLITE_BUSY`），下次启动自动补齐。第一版按「索引不存在就置 flag」实现，实测漏建 3 个索引                             |
+| S3  | 新索引建成后置 `needs_analyze=1`，`ensurePlannerStats()` 见到该标记就重跑 `ANALYZE`                                                                                                                                                                                                                                                                               | 没有统计信息时优化器不知道新索引的区分度，不会选它                                                                                                  |
+| S4  | 关键词解析集中到 `collectKeywordClusters()`，由 `searchProfiles` / `searchProfilesFiltered` / `listProfileFacets` 共用，结果带 15s TTL 进程内缓存                                                                                                                                                                                                                 | facet 不必自己再扫一遍全库；面板的两个请求复用同一份候选集                                                                                          |
+| S5  | 候选解析**分两层**：第 1 层只做等值/前缀（前缀写成 `>= ? AND < norm+'\u{10FFFF}'` 范围）耗时 0~13ms；只有第 1 层不足 24 条时才跑第 2 层中缀兜底                                                                                                                                                                                                                   | 前缀命中通常已能填满一页（面板每页 24 条），不必为此多付约 2s 的中缀索引扫描；少词/多词命中率实测不退化                                             |
+| S6  | 候选查询里**不加 `state = 'active'`**                                                                                                                                                                                                                                                                                                                             | 加上后优化器改走 `idx_cp_browse` 扫全部 active 档案（≈13s）；去掉后走覆盖索引（≈10ms）。`state` 由后续 `cluster_id IN (...)` 回表统一过滤，语义不变 |
+| S7  | 候选上限 `KEYWORD_CLUSTER_BUDGET = 400`，与调用方分页大小无关                                                                                                                                                                                                                                                                                                     | 控制 `IN (...)` 参数个数；同时保证缓存 key 不含分页参数，search 与 facets 才能复用                                                                  |
+
+### 30.3 验证
+
+`tsc --noEmit` 0 error；`jest` 12 suites / 102 tests 全绿（`people.test.ts` 新增 2 个用例：facet 按关键词收窄——标题命中/演员名命中/无命中返回空，以及 `searchProfiles` 与 `searchProfilesFiltered` 的演员名与中缀标题匹配）。
+
+Docker（2999，91,897 档案）：
+
+| 指标                              | 修复前 | 修复后       |
+| --------------------------------- | ------ | ------------ |
+| `/api/catalog/facets`（无关键词） | 17~56s | **18~82ms**  |
+| `/api/catalog/search`（冷）       | 10~36s | **1.8~2.4s** |
+| `/api/catalog/search`（热）       | —      | **25~50ms**  |
+| `/browse?q=…` SSR                 | —      | 115~158ms    |
+
+浏览器（Playwright）实测：`/browse?q=战狼` 首屏 427ms、第二次 98ms；从搜索框输入→回车→结果卡片与四组 facet 全部渲染完成：`三体` 2.4s、`战狼` 2.3s、`长安` 0.63s，**第一次点击即出结果**，不再需要点第二次。
+
+剩余的「刚启动时首次请求 20~37s」与新索引无关：一是本次迁移后第一次 `ANALYZE`（454MB 库全库约 30s；`catalog_profiles` 8.2s、`catalog_people` 5.1s、`catalog_title_index` 4.7s）会阻塞事件循环，二是当时 10 个源的全量同步正在写入。同步停止、`ANALYZE` 完成后即回到上表量级。
