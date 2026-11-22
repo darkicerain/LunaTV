@@ -288,11 +288,19 @@ export async function syncSource(
         })
       : allTypes;
   // 游标定位：找到当前类型与续跑页
+  // 不分类型遍历时游标存的是空串（见下方 cursor_type 回写），两者都视为匹配
   let typeIdx = types.findIndex(
-    (t) => (t === null ? state.cursor_type === null : t.id === state.cursor_type)
+    (t) =>
+      t === null ? state.cursor_type === null || state.cursor_type === '' : t.id === state.cursor_type
   );
-  if (typeIdx < 0) typeIdx = state.cursor_type === '' || state.cursor_type === null ? 0 : 0;
   let page = state.cursor_page + 1;
+  if (typeIdx < 0) {
+    // 存的游标不在本次的分类列表里：要么是旧版「不分类型」留下的 cursor_type='' ，
+    // 要么是分类映射/源分类树发生变化。两种情况续跑页都不可信，从第一个分类的第 1 页重来
+    // （已入库的成员走 L2 命中，重跑成本低，决策 §27）
+    typeIdx = 0;
+    page = 1;
+  }
   let pagesRun = 0;
   let ingested = 0;
   let consecutiveErrors = 0;
