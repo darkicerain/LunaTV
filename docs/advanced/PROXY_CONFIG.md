@@ -334,6 +334,27 @@ Worker 转发：https://lovedan.net/api.php/provide/vod?ac=list&pg=1
 - 配置缓存会自动清除
 - 下一次请求就会使用新配置
 
+### Q11: 某个源「访问不了」，先确认是网络问题还是 DNS 污染
+
+有些源（常见于 Cloudflare 站点，如 `xyezy.com`）用本地路由器/运营商 DNS 会被解析成 `0.0.0.0` / `::`（DNS 污染），此时任何代理都救不了「服务器直连」，而且第一方代理会直接返回 403 —— 因为 `0.0.0.0` 与 `::` 命中 SSRF 私网黑名单（日志：`[CMS Proxy] SSRF validation failed: Error: Host resolves to a blocked IP address`）。
+
+先分清楚是哪一种：
+
+```bash
+# 本机默认 DNS（有问题的解析器）
+nslookup xyezy.com
+# 换成公共 DNS 再看
+nslookup xyezy.com 223.5.5.5
+```
+
+- 两者结果不同（默认给出 `0.0.0.0`）→ **是 DNS 污染，改 DNS 而不是加代理**：
+  - Docker 部署：给 `core` 服务加 `dns:`（`223.5.5.5` / `119.29.29.29` / `1.1.1.1`）。Docker 内置解析器仍在，`kvrocks` 等容器名解析不受影响。
+  - 裸机/开发环境：改系统 DNS，或在 hosts 里固定该域名（注意 Cloudflare IP 会变，属临时手段）。
+  - 注意 `DISABLE_SSRF_PROTECTION=true` **不能**解决这个问题：`0.0.0.0` 本来就连不通。
+- 两者都能解析出正常 IP、只是慢/超时 → 才是「需要代理」的场景，按上文选择第一方代理或自建 `?url=` 反代。
+
+另外 `*.workers.dev` 在国内部分地区本身也被 DNS 污染（会解析到 `157.240.x.x` 这类错误地址），若 Worker 代理一直超时，可改用自建域名绑定的 Worker 或自建 Nginx/Caddy 反代。
+
 ---
 
 ## 📊 配置对比表
