@@ -1,22 +1,26 @@
 import type { Metadata, Viewport } from 'next';
 import nextDynamic from 'next/dynamic';
-import { cookies } from 'next/headers';
 import { Inter } from 'next/font/google';
+import { cookies } from 'next/headers';
 import { Toaster } from 'sonner';
 
 import './globals.css';
 
+import { getSiteName, getSiteRuntimeConfig } from '@/lib/site-runtime-config';
+
 import { ChunkErrorGuard } from '../components/ChunkErrorGuard';
 import { GlobalDOMErrorHandler } from '../components/GlobalDOMErrorHandler';
 import { GlobalErrorIndicator } from '../components/GlobalErrorIndicator';
+import NavigationProgress from '../components/NavigationProgress';
 import QueryProvider from '../components/QueryProvider';
 import { ThemeProvider } from '../components/ThemeProvider';
-import { getSiteName, getSiteRuntimeConfig } from '@/lib/site-runtime-config';
 
 // 懒加载非关键 UI 组件，减少首屏 JS 体积（代码分割）
 // 未设置 ssr: false，保持服务端渲染兼容性
 const TranslationWarningToast = nextDynamic(() =>
-  import('../components/TranslationWarningToast').then((m) => m.TranslationWarningToast)
+  import('../components/TranslationWarningToast').then(
+    (m) => m.TranslationWarningToast,
+  ),
 );
 
 const inter = Inter({ subsets: ['latin'] });
@@ -65,10 +69,13 @@ export default async function RootLayout({
         <meta name='google' content='notranslate' />
         {/* iOS PWA 沉浸式状态栏：manifest.json 里的同名字段对 Safari 无效，必须通过 meta 标签设置 */}
         <meta name='apple-mobile-web-app-capable' content='yes' />
-        <meta name='apple-mobile-web-app-status-bar-style' content='black-translucent' />
+        <meta
+          name='apple-mobile-web-app-status-bar-style'
+          content='black-translucent'
+        />
         <link rel='apple-touch-icon' href='/icons/icon-192x192.png' />
         {/* 将配置序列化后直接写入脚本，浏览器端可通过 window.RUNTIME_CONFIG 获取 */}
-        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
+        {}
         <script
           dangerouslySetInnerHTML={{
             // 转义 < 与分隔符，避免站点名/公告等配置内容中的 </script> 提前闭合脚本标签
@@ -103,6 +110,8 @@ export default async function RootLayout({
             <ChunkErrorGuard />
             <TranslationWarningToast />
             <GlobalErrorIndicator />
+            {/* 客户端导航的即时反馈（顶部进度条） */}
+            <NavigationProgress />
             {children}
           </QueryProvider>
           <Toaster position='top-center' richColors closeButton />

@@ -32,6 +32,8 @@ export const changelog: ChangelogEntry[] = [
       '🔍 影视搜索页精简：关键词已覆盖人物检索，移除演员/导演/标签/年份输入框，筛选统一为点击式；修复豆瓣链接与年份重叠',
       '🧩 用户菜单不再展示版本号与「数据存储：xxx」，相关的版本检查请求一并停用',
       '🔀 视频目录同步改为不同源并发执行：旧实现按源串行轮转，一个不可达的源会让其余所有源等它的重试退避。现改为作业队列 + 固定并发（默认 4，上限 8），跑完一批立即换下一个源；可用 `CATALOG_SYNC_CONCURRENCY` 或后台「同步控制」的「源并发」输入框调整。每个源内部仍是串行分页 + 页间限速，定时增量同步同样并发化',
+      '🧭 导航即时反馈：站内链接默认开启 prefetch，前台新增轻量骨架的即时加载状态（`loading.tsx`），并新增顶部导航进度条——点击后立刻可见，150ms 内完成跳转则不显示（去抖），支持 `prefers-reduced-motion`',
+      '🎬 短剧频道分类改为「规范分类」：苹果 CMS 的 `type_id` 各源自定（实测 id=31 在一个源是短剧、在另外八个源是欧美动漫），旧实现按 id 混合分类并把选中的 id 广播给所有源。现按分类名跨源聚合，查询时只把某源自己的 id 发给该源；`/api/shortdrama/list` 入参由 `categoryId` 改为 `category`（分类名），短剧判定统一走后台的源分类映射',
       '🎬 直播播放由 flv.js 迁移到 mpegts.js；为 iOS 17.1+ 启用 `preferManagedMediaSource`',
       '↩️ 移除 6.6.5 引入的 HLS 并发分片预取，改用 hls.js 标准顺序加载',
       '📦 依赖升级：hls.js 1.7.4、TanStack Query 5.105.1、@tanstack/react-virtual 3.14.25、@mui/material 9.5.0、@modelcontextprotocol/sdk 1.29.0',

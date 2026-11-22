@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { startTransition, type MouseEvent, type ReactNode } from 'react';
+import { type MouseEvent, type ReactNode, startTransition } from 'react';
 
 interface FastLinkProps {
   href: string;
@@ -34,13 +34,18 @@ interface FastLinkProps {
    * Rel attribute for security when using target="_blank"
    */
   rel?: string;
+  /**
+   * Disable Next.js prefetching for this link.
+   * Prefetch is enabled by default (viewport + hover) so navigation is instant.
+   */
+  disablePrefetch?: boolean;
 }
 
 /**
  * FastLink - High-performance navigation component
  *
  * Supports three navigation modes:
- * 1. Default: SPA navigation with prefetch disabled
+ * 1. Default: SPA navigation with Next.js prefetch enabled
  * 2. forceRefresh: Hard browser navigation bypassing React
  * 3. useTransitionNav: Non-blocking navigation using React 18's startTransition
  */
@@ -54,6 +59,7 @@ export function FastLink({
   'aria-label': ariaLabel,
   target,
   rel,
+  disablePrefetch = false,
 }: FastLinkProps) {
   const router = useRouter();
 
@@ -102,7 +108,7 @@ export function FastLink({
       href={href}
       onClick={handleClick}
       className={className}
-      prefetch={false}
+      prefetch={!disablePrefetch}
       aria-label={ariaLabel}
       target={target}
       rel={target === '_blank' ? rel || 'noopener noreferrer' : rel}
