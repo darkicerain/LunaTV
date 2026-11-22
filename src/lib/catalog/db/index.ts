@@ -59,6 +59,12 @@ export interface IMCatalogStoreApi {
   ingest(c: IngestCandidate): Promise<IngestResult>;
 
   /**
+   * 可选：把一批写入包进单个事务（同步按页批量提交用，CATALOG_DECISIONS §27）。
+   * 驱动不支持时调用方按逐条 autocommit 处理。
+   */
+  runInTransaction?<T>(fn: () => Promise<T>): Promise<T>;
+
+  /**
    * 写入外部元数据（豆瓣/TMDB）并按优先级仲裁：仅当来源可信度不低于现存来源时才覆盖。
    * 返回 true 表示已写入。见 CATALOG_DESIGN.md §4.6。
    */

@@ -113,7 +113,7 @@
 |---|---|---|---|
 | 7.1 | 同步为**进程内后台长跑**：`POST /api/catalog/sync/start` 一次调用循环到全部完成；`DELETE /api/catalog/sync/start` 优雅停止。未接 /api/cron 分片驱动 | 你选了"一次性长跑"（§11.4 决策2）；自托管进程常驻可行；游标续跑保证崩溃可恢复 | `sync.ts` startFullSync/syncSource |
 | 7.2 | 每源**串行分页**+页间隔默认 400ms（`pageDelayMs` 可调）；失败指数退避 2s→4s→8s（封顶 30s），连续 3 次失败该源置 `paused` 跳过 | 与设计的限流要求一致；单源打爆不影响其它源 | `sync.ts` 常量与 MAX_RETRY |
-| 7.3 | 类型遍历用 `?ac=videolist` 返回的 `ttype`；不支持时退化为不分类型整体 `pg` 遍历；无 `pagecount` 的源以"空页"终止 | 苹果CMS通用协议 + 兜底终止条件（§5 要求防死循环） | `sync.ts` discoverTypes |
+| 7.3 | 类型遍历用 `?ac=videolist` 返回的 `ttype`；不支持时退化为不分类型整体 `pg` 遍历；无 `pagecount` 的源以"空页"终止 | 苹果CMS通用协议 + 兜底终止条件（§5 要求防死循环） | `sync.ts` discoverTypes。**已被 §27.1 修正**：`ttype` 实际不存在，改读 `ac=list` 的 `class` |
 | 7.4 | `h=` 增量探测（`supports_h_param`）在**全量完成后**才执行并存结果；增量阶段（水位后按 h 拉更新）代码预留但未启用 | 首轮全量优先；增量需要水位基线才有意义 | `sync.ts` probeHourSupport |
 | 7.5 | 每页处理完即写游标（`cursor_page`/`cursor_type`）+ KV 进度（`cat:sync:progress:<src>`，TTL 1h）；每源 `cat:sync:lock:<src>` SETNX 防并发 | 断点续跑已实测：停止后重启从 26 页继续 | `sync.ts` setProgress/syncSource |
 | 7.6 | 衰减参数：30 天未见 → stale，再 90 天 → dead（`decayMembers`，只在全源 done 后跑）；dead 成员保留行、档案计数同步下降 | 设计未给具体天数，取保守值；误判可通过后续同步自动复活（upsert 置回 active） | `db/sqlite.ts` decayMembers、`sync.ts` 常量 |
@@ -457,3 +457,55 @@ node + redis 包 SCAN 读旧 KV（kvrocks dbsize 可能报 0，故用 SCAN）→
 **顺手做的连通性对照（11 个源，宿主机 vs 容器）**：宿主机（系统 DNS）9/11 可达，`xy` ENOENT、`ry` ECONNRESET；容器（配了公共 DNS）10/11 可达，只有 `ry` ECONNRESET。即公共 DNS 改动修好了 `xy` 且没有造成任何回归。`ry`（如意 `cj.rycjapi.com`）在两边都失败（`ECONNRESET` / `UND_ERR_SOCKET` / curl exit 35），且不同 DNS 给出不同 IP（`23.225.61.182` / `23.225.248.30` / CNAME→`23.224.68.246`）—— 该源本身对本地网络不稳定，要稳定就禁用它或换 API 域名。
 
 **读面板时的判断口径**：看是否真在报错，要看 `cursor_page`/`last_run_at` 是否推进，而不是 `last_error` 字段有没有值。另外增量同步会跳过未完成全量的源（日志 `⏭️ 增量跳过 xx: 尚未完成全量同步`），容器重启后全量长跑不会自动续跑，需要在后台手动点「开始同步」。
+---
+
+## 27. `ttype` 是不存在的参数：分类游标改用苹果CMS 标准的 `ac=list` → `class`；以及同步慢的真实原因（缺 `sqlite_stat1`）
+
+### 27.1 `discoverTypes()` 的 `ttype` 逻辑本来就是错的
+
+用户指出：「标准苹果CMS API 没有 `ttype`，只有 `ac=list` 会返回 `class` 分类数组」。实测确认（现网 11 个源，`ac=videolist&pg=1`）：
+
+- `ttype` **一律是 `undefined`**；`ac=videolist` 顶层只有 `code,msg,page,pagecount,limit,total,list`。
+- **只有 `ac=list` 返回 `class`**，形如 `{"type_id":1,"type_pid":0,"type_name":"电影片"}`，`type_pid=0` 为顶级、其余是子分类（lz 40 条、bf 49、ff 31、gs 44、xy 28）。
+- 因此旧 `discoverTypes()` 对**所有源**都探测失败 → 一律返回 `[null]`，走「不传 `t` 的整体翻页 + 按条目 `type_name` 匹配映射」的兜底路径（§16 D1）。也就是说按分类分片游标这条路径从来没生效过。
+
+| # | 决策 | 依据 |
+|---|---|---|
+| C1 | `discoverTypes()` 先取 `ttype`（保留为定制源的历史兼容），为空则请求 `ac=list` 取 `class`；字段映射与 `/api/catalog/source/probe` 里已有的正确实现一致（`type_id ?? id`、`type_name ?? name`） | probe 路由（§16 D1）早就实现了 `ac=list → class → 条目聚合` 三级回退，同步侧只是漏了 |
+| C2 | `class` 里的**全部条目**（顶级 + 子分类）都作为 `t=` 游标遍历，不只取顶级 | 覆盖率实测：全部遍历 lz 164868/164868 = **100%**、bf 173154/173311 = 99.9%，总页数几乎不变（8261 vs 8244，只多 17 页空分类请求）；**只遍历顶级只有 40%**（lz 65967/164868），会漏掉过半影片 |
+| C3 | 不改 `syncSource()` 的分类过滤逻辑 | 现在能真正拿到 `id`/`name`，`site.categories` 按 id 过滤与 `kindResolverFor()` 按 id 取 kind **首次真正生效**（此前一直走按条目 `type_name` 的兜底）。**行为变化**：若某源配了 `categories` 且其中没有覆盖全部 `class` 条目，未列出的分类将不再入库 —— 这是 §15 想要的语义，但首次重跑前应在后台核对各源映射 |
+| C4 | 两路都失败仍返回 `[null]` | 保持兜底，不因为分类树拿不到而中断同步 |
+
+### 27.2 同步「以前一会就跑完」的根因：查询计划统计缺失，不是数据量
+
+用户观察到新目录同步极慢。逐层实测后定位：**判重候选查询被优化器选错了索引**，成本随档案数线性增长。
+
+`findCandidates()` 的 `SELECT * FROM catalog_profiles WHERE state='active' AND cluster_id IN (60 个 id)`：
+
+| 场景 | 执行计划 | 单次耗时 |
+|---|---|---|
+| 无 `sqlite_stat1`（现状） | `SEARCH catalog_profiles USING INDEX idx_cp_browse (state=?)` → 扫 78763 行 | **105.7 ms** |
+| `ANALYZE` 之后（356ms 一次性） | `SEARCH catalog_profiles USING INDEX sqlite_autoindex_catalog_profiles_1 (cluster_id=?)` | **0.44 ms** |
+
+- 两个库（宿主机 `data/`、容器 bind mount）都**没有 `sqlite_stat1`**，所以每次冷启动都是坏计划。
+- 成本随档案数线性恶化：20k 档案 26.3ms/条 → 79k 档案 96.6ms/条。这解释了「以前一会就跑完」—— 以前数据少，坏计划也不算慢。
+- `idx_cp_browse (state, hit_count DESC, member_count DESC, updated_at DESC)` 是 2026-11-20 的 `69679313`（后台目录热度排序所需）加的，是本次回归点；**不能删**，删了会退到 `idx_cp_state`，实测仍 89.9ms。
+- 只有**新建 cluster** 才付这个代价：命中已有档案（`L2_EXACT`）的 ingest 仅 1.7ms/条。
+
+| # | 决策 | 实测 |
+|---|---|---|
+| P1 | `SqliteCatalogStore` 构造时若 `sqlite_master` 里没有 `sqlite_stat1` 就执行一次 `ANALYZE`（`ensurePlannerStats()`，包 try/catch，失败只影响计划不影响正确性） | 105.7ms → 0.44ms（240×）；一次性成本 356ms，可忽略；后续增量写入不会让统计失效到需要重跑 |
+| P2 | `PRAGMA synchronous = NORMAL` | WAL 下只牺牲「断电」场景（进程崩溃仍安全）。之前实测 FULL vs NORMAL 差 8–45%（波动大，非确定性收益但无风险） |
+| P3 | `PRAGMA busy_timeout = 5000` | 批量写入期间前台零星写入（详情计数等）等待而不是报 `SQLITE_BUSY` |
+| P4 | 新增 `runInTransaction(fn)`，同步按**整页**（≤30 条）包一个事务提交；嵌套调用走 `SAVEPOINT`，可安全复用 | 逐条 autocommit 时每条都要单独 fsync + WAL 帧提交；按页提交把写放大降到 1/N。接口声明为可选（`runInTransaction?`），驱动不支持时调用方回退逐条 |
+
+**没做的（记录理由）**：
+
+- **源间并发**：`startFullSync()` 是严格按源串行轮转（每源每轮 `maxPages: 20`）。每源虽有独立 KV 锁 `cat:sync:lock:<key>`（600s），理论可并行，但并发改造涉及进度上报、停止请求、错误退避的重新设计，改动面大；在 P1 修好之后单条成本已从 95ms 降到亚毫秒级，瓶颈回到网络下载本身，先不改。
+- **调低 `DEFAULT_PAGE_DELAY_MS=400`**：43152 页 × 400ms ≈ 4.8h 纯等待，确实可观，但这是对各源站点的礼貌性限速；已可通过 `POST /api/catalog/sync/start { pageDelayMs }` 按需调低，默认值不动。
+
+### 27.3 剩余的量级事实（说明「为什么仍然要跑很久」）
+
+10 个可达源的 `pagecount` 合计 **43152 页**（lz 8244、bf 8666、gs 5947、cc 6263、ff 4961、ty 3879、dy 2702、bd 2490、xy 1513、ok 超时）；单页 26–409KB，单 item 最大 ~20KB（含 `vod_content` 全文）。即使判重降到 0.4ms，下载本身仍是十几个小时量级 —— 这是数据量决定的，不是 bug。判断同步是否在推进看 `cursor_page`/`last_run_at`（见 §26 末）。
+
+验证：`npx tsc --noEmit` 0 error；`npx jest src/lib/catalog/__tests__` 9 suites / 79 tests 全绿（新增 `runInTransaction` 回滚与 SAVEPOINT 用例）；对生产库副本重跑 `EXPLAIN QUERY PLAN` 确认计划切到 `cluster_id=?`；`pnpm build` + `docker build -f Dockerfile.prebuilt` + `docker compose up -d tv-core` 后容器内目录库出现 `sqlite_stat1`。

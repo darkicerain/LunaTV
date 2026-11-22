@@ -161,6 +161,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
 
   private db: DatabaseSyncLike;
   private dbPath: string;
+  /** runInTransaction 的嵌套深度，>0 表示当前处于事务中 */
+  private txDepth = 0;
+  private txSeq = 0;
 
   constructor(dbPath: string) {
     // node:sqlite 延迟到运行时加载：
@@ -186,7 +189,16 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     this.dbPath = dbPath;
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
+    // WAL 下 NORMAL 只牺牲「断电」这一种场景的持久性（进程崩溃仍安全），
+    // 同步写入量大时能省掉大部分 fsync（CATALOG_DECISIONS §27）
+    this.db.exec('PRAGMA synchronous = NORMAL');
+    // 批量写入期间前台的零星写入（如详情计数）等待而不是报 SQLITE_BUSY
+    this.db.exec('PRAGMA busy_timeout = 5000');
     this.initTables();
+    // 没有统计信息时优化器会给 `cluster_id IN (…) AND state='active'` 选错索引
+    // （走 idx_cp_browse 全量扫描 78k 行 ≈ 96ms/条），ANALYZE 后走主键索引 ≈ 0.5ms。
+    // 只在缺统计时跑一次（建库约 0.4s），后续增量写入不会让统计失效到需要重跑。
+    this.ensurePlannerStats();
 
     // 多实例（测试/多库）场景先抬高上限，避免 MaxListeners 警告
     if (typeof process.setMaxListeners === 'function') {
@@ -277,6 +289,24 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     this.setMeta('schema_version', '2');
     this.setMeta('norm_version', String(normVersion()));
     this.setMeta('built_at', String(now));
+  }
+
+  /**
+   * 查询计划统计：`catalog_profiles` 上同时存在 `(state, …)` 类索引与主键索引，
+   * 没有 sqlite_stat1 时优化器无法判断 `cluster_id IN (…) AND state='active'`
+   * 该走哪个，会退化成按 state 全量扫描（78k 行 ≈ 96ms/条），判重成本随档案数线性增长。
+   * ANALYZE 之后走主键索引（≈0.5ms）。只在统计缺失时执行一次（约 0.4s）。
+   */
+  private ensurePlannerStats(): void {
+    try {
+      const has = this.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_stat1'")
+        .get() as { name: string } | undefined;
+      if (has) return;
+      this.db.exec('ANALYZE');
+    } catch {
+      /* 统计失败只影响查询计划，不影响正确性 */
+    }
   }
 
   /**
@@ -1212,6 +1242,50 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     const b = c.episodeGroupCount || 0;
     if (!a || !b) return false;
     return Math.max(a, b) / Math.min(a, b) > 2;
+  }
+
+  /**
+   * 把一批写入包进一个事务：同步逐条 ingest() 时，每条都要单独 fsync + WAL 帧提交，
+   * 按页（≤30 条）批量提交可显著降低写放大（CATALOG_DECISIONS §27）。
+   * 嵌套调用用 SAVEPOINT，因此可以在已有事务里安全复用。
+   */
+  async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.txDepth > 0) {
+      const sp = `sp_${this.txDepth}_${(this.txSeq = (this.txSeq + 1) % 1e6)}`;
+      this.db.exec(`SAVEPOINT ${sp}`);
+      this.txDepth++;
+      try {
+        const r = await fn();
+        this.db.exec(`RELEASE ${sp}`);
+        return r;
+      } catch (err) {
+        try {
+          this.db.exec(`ROLLBACK TO ${sp}`);
+          this.db.exec(`RELEASE ${sp}`);
+        } catch {
+          /* 回滚失败不掩盖原始错误 */
+        }
+        throw err;
+      } finally {
+        this.txDepth--;
+      }
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    this.txDepth++;
+    try {
+      const r = await fn();
+      this.db.exec('COMMIT');
+      return r;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        /* 回滚失败不掩盖原始错误 */
+      }
+      throw err;
+    } finally {
+      this.txDepth--;
+    }
   }
 
   async ingest(c: IngestCandidate): Promise<IngestResult> {

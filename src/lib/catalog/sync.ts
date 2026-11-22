@@ -184,19 +184,37 @@ function candidateFromItem(apiKey: string, it: ListItem): IngestCandidate {
   };
 }
 
-/** 读取源的分类列表（ttype）；不支持则返回 [null]（不分类型整体遍历） */
+/**
+ * 读取源的分类列表，用于按分类分片游标。
+ * 标准苹果CMS 的分类树只在 `ac=list` 的 `class` 字段里；`ac=videolist` 顶层并没有 `ttype`
+ * （实测现网 11 个源全部没有，旧代码因此一律走 `[null]` 不分类型路径）。
+ * `ttype` 仅作为少数定制源的历史兼容回退保留（CATALOG_DECISIONS §27）。
+ * 两者都拿不到时返回 [null]（不分类型整体遍历）。
+ */
 async function discoverTypes(site: ApiSite): Promise<Array<{ id: string; name: string } | null>> {
+  const toTypes = (raw: unknown[]): Array<{ id: string; name: string }> =>
+    raw
+      .map((t: any) => ({
+        id: String(t?.type_id ?? t?.id ?? ''),
+        name: String(t?.type_name ?? t?.name ?? '').trim()
+      }))
+      .filter((t) => t.id && t.name);
+
   try {
     const data = await fetchJson(`${site.api}?ac=videolist`);
-    const ttype = Array.isArray(data?.ttype) ? data.ttype : [];
-    if (ttype.length > 0) {
-      return ttype.map((t: any) => ({
-        id: String(t.type_id ?? t.id ?? ''),
-        name: String(t.type_name ?? t.name ?? '')
-      }));
-    }
+    const fromTtype = toTypes(Array.isArray(data?.ttype) ? data.ttype : []);
+    if (fromTtype.length > 0) return fromTtype;
   } catch {
-    /* 探测失败 → 不分类型 */
+    /* videolist 失败：继续尝试 ac=list */
+  }
+  try {
+    const listData = await fetchJson(`${site.api}?ac=list`);
+    // class 树含顶级（type_pid=0）与子分类两级，两级都要作为游标遍历：
+    // 只遍历顶级实测会漏掉过半影片（§27）
+    const fromClass = toTypes(Array.isArray(listData?.class) ? listData.class : []);
+    if (fromClass.length > 0) return fromClass;
+  } catch {
+    /* ac=list 不支持 → 不分类型 */
   }
   return [null];
 }
@@ -325,23 +343,40 @@ export async function syncSource(
 
       const { items, meta } = parseList(data, page);
       const kindFor = kindResolverFor(site, t);
-      for (const it of items) {
-        try {
-          // 无 ttype 分类树（t=null）但配置了分类映射时：条目按自身 type_name 匹配映射，
-          // 未映射/未勾选的分类不入库（决策 §16 D1）。
-          if (t === null && Array.isArray(mapping) && mapping.length > 0) {
-            const m = mapping.find(
-              (c) => (c.name && c.name === it.typeName) || (c.id && c.id === it.typeName)
-            );
-            if (!m || m.enabled === false) continue;
+      // 整页写入包进一个事务：逐条 autocommit 时每条都要单独 fsync，
+      // 按页提交把写放大降到 1/N（决策 §27）
+      const ingestOne = async (it: ListItem) => {
+        // 无 ttype 分类树（t=null）但配置了分类映射时：条目按自身 type_name 匹配映射，
+        // 未映射/未勾选的分类不入库（决策 §16 D1）。
+        if (t === null && Array.isArray(mapping) && mapping.length > 0) {
+          const m = mapping.find(
+            (c) => (c.name && c.name === it.typeName) || (c.id && c.id === it.typeName)
+          );
+          if (!m || m.enabled === false) return;
+        }
+        const c = candidateFromItem(site.key, it);
+        const k = kindFor(it.typeName);
+        if (k) c.kind = k;
+        const res = await store.ingest(c);
+        if (res.clusterId) ingested++;
+      };
+      if (typeof store.runInTransaction === 'function') {
+        await store.runInTransaction(async () => {
+          for (const it of items) {
+            try {
+              await ingestOne(it);
+            } catch {
+              /* 单条失败不中断 */
+            }
           }
-          const c = candidateFromItem(site.key, it);
-          const k = kindFor(it.typeName);
-          if (k) c.kind = k;
-          const res = await store.ingest(c);
-          if (res.clusterId) ingested++;
-        } catch {
-          /* 单条失败不中断 */
+        });
+      } else {
+        for (const it of items) {
+          try {
+            await ingestOne(it);
+          } catch {
+            /* 单条失败不中断 */
+          }
         }
       }
       pagesRun++;
@@ -712,23 +747,32 @@ export async function incrementalSyncSource(
       }
       const parsed = parseList(data, page);
       pagecount = Number.isFinite(parsed.meta.pagecount) ? parsed.meta.pagecount : 1;
-      for (const it of parsed.items) {
-        try {
-          if (Array.isArray(mapping) && mapping.length > 0) {
-            const m = mapping.find(
-              (c) => (c.name && c.name === it.typeName) || (c.id && c.id === it.typeName)
-            );
-            if (!m || m.enabled === false) continue;
-          }
-          const c = candidateFromItem(site.key, it);
-          const k = kindResolverFor(site, null)(it.typeName);
-          if (k) c.kind = k;
-          const res = await store.ingest(c);
-          if (res.clusterId) ingested++;
-        } catch {
-          /* 单条失败不中断 */
+      const kindFor = kindResolverFor(site, null);
+      const ingestOne = async (it: ListItem) => {
+        if (Array.isArray(mapping) && mapping.length > 0) {
+          const m = mapping.find(
+            (c) => (c.name && c.name === it.typeName) || (c.id && c.id === it.typeName)
+          );
+          if (!m || m.enabled === false) return;
         }
-      }
+        const c = candidateFromItem(site.key, it);
+        const k = kindFor(it.typeName);
+        if (k) c.kind = k;
+        const res = await store.ingest(c);
+        if (res.clusterId) ingested++;
+      };
+      const ingestBatch = async () => {
+        for (const it of parsed.items) {
+          try {
+            await ingestOne(it);
+          } catch {
+            /* 单条失败不中断 */
+          }
+        }
+      };
+      // 与全量同步一致：整页写入包进一个事务（§27）
+      if (typeof store.runInTransaction === 'function') await store.runInTransaction(ingestBatch);
+      else await ingestBatch();
       pages++;
       if (parsed.items.length === 0) break;
       await sleep(DEFAULT_PAGE_DELAY_MS);

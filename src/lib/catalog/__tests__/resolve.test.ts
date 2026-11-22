@@ -431,6 +431,33 @@ describe('catalog store: ingest / resolve', () => {
     db.resetCatalogStoreForTest();
   });
 
+  it('runInTransaction：整批一起提交；抛错整页回滚；嵌套用 SAVEPOINT 不提前提交', async () => {
+    const ok = await store.ingest(candidate({ title: '事务页作品', year: '2018' }));
+    expect(ok.created).toBe(true);
+
+    await expect(
+      store.runInTransaction(async () => {
+        await store.ingest(candidate({ sourceKey: 'srcB', vodId: '9001', title: '事务回滚作品', year: '2017' }));
+        throw new Error('boom');
+      })
+    ).rejects.toThrow('boom');
+    expect(await store.getMember('srcB', '9001')).toBeNull();
+    expect((await store.getProfile(ok.clusterId))?.member_count).toBe(1);
+
+    const outer = await store.runInTransaction(async () => {
+      const a = await store.ingest(candidate({ sourceKey: 'srcC', vodId: '9002', title: '嵌套外层作品', year: '2016' }));
+      const b = await store.runInTransaction(async () => {
+        return store.ingest(candidate({ sourceKey: 'srcD', vodId: '9003', title: '嵌套内层作品', year: '2015' }));
+      });
+      expect(await store.getMember('srcD', '9003')).not.toBeNull();
+      return { a: a.clusterId, b: b.clusterId };
+    });
+    expect(await store.getMember('srcC', '9002')).not.toBeNull();
+    expect(await store.getMember('srcD', '9003')).not.toBeNull();
+    expect(outer.a).toMatch(/^pl_/);
+    expect(outer.b).toMatch(/^pl_/);
+  });
+
   it('decayMembers：长期未见的成员 → stale → dead，档案计数同步下降', async () => {
     const a = await store.ingest(candidate({ title: '衰减测试片', year: '2019' }));
     const b = await store.ingest(
