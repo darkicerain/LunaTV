@@ -1,5 +1,6 @@
 # 构建上下文瘦身：不排这些的话，docker build 每次要先上传约 5GB（node_modules + .next + data），
-# 而多阶段 Dockerfile 本来就在容器内独立安装依赖，上传它们纯属浪费。
+# 而两种方式都不需要它们：Dockerfile 在容器内独立安装依赖并编译，
+# Dockerfile.prebuilt 只用 .next/standalone 与 .next/static。
 # 注意：.dockerignore 的路径规则与 .gitignore 不同，不含斜杠的模式只匹配根目录条目，嵌套路径要显式写。
 
 # 依赖与本地构建缓存
@@ -39,8 +40,7 @@ crash-logs
 .tmp
 .vscode
 
-# 环境变量：通过 -e / compose 注入，不烧进镜像。
-# （prepare-docker-standalone.js 已剔除 standalone 内的 .env / data，这里再兜一层）
+# 环境变量：通过 -e / compose 注入，不烧进镜像（standalone 内的副本由 .next/standalone/.env* 排除）
 .env
 .env*
 
