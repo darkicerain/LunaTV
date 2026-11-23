@@ -254,10 +254,6 @@ function PlayPageClient() {
   const [bangumiDetails, setBangumiDetails] = useState<any>(null);
   const [loadingBangumiDetails, setLoadingBangumiDetails] = useState(false);
 
-  // 短剧详情状态（用于显示简介等信息）
-  const [shortdramaDetails, setShortdramaDetails] = useState<any>(null);
-  const [loadingShortdramaDetails, setLoadingShortdramaDetails] = useState(false);
-
   // 网盘搜索状态
   const [netdiskResults, setNetdiskResults] = useState<{ [key: string]: any[] } | null>(null);
   const [netdiskLoading, setNetdiskLoading] = useState(false);
@@ -532,9 +528,6 @@ function PlayPageClient() {
     }
     return { source };
   };
-
-  // 短剧ID（用于获取详情显示，不影响源搜索）
-  const [shortdramaId] = useState(searchParams.get('shortdrama_id') || '');
 
   // 搜索所需信息
   const [searchTitle] = useState(searchParams.get('stitle') || '');
@@ -898,33 +891,6 @@ function PlayPageClient() {
   }, [videoDoubanId, loadingBangumiDetails, bangumiDetails]);
 
   // 🚀 豆瓣评论由 useDoubanCommentsQuery 自动加载，无需手动 useEffect
-
-  // 加载短剧详情（仅用于显示简介等信息，不影响源搜索）
-  useEffect(() => {
-    const loadShortdramaDetails = async () => {
-      if (!shortdramaId || loadingShortdramaDetails || shortdramaDetails) {
-        return;
-      }
-
-      setLoadingShortdramaDetails(true);
-      try {
-        // 传递 name 参数以支持备用API fallback
-        const dramaTitle = searchParams.get('title') || videoTitleRef.current || '';
-        const titleParam = dramaTitle ? `&name=${encodeURIComponent(dramaTitle)}` : '';
-        const response = await fetch(`/api/shortdrama/detail?id=${shortdramaId}&episode=1${titleParam}`);
-        if (response.ok) {
-          const data = await response.json();
-          setShortdramaDetails(data);
-        }
-      } catch (error) {
-        console.error('Failed to load shortdrama details:', error);
-      } finally {
-        setLoadingShortdramaDetails(false);
-      }
-    };
-
-    loadShortdramaDetails();
-  }, [shortdramaId, loadingShortdramaDetails, shortdramaDetails]);
 
   // 自动网盘搜索：当有视频标题时可以随时搜索
   useEffect(() => {
@@ -2198,39 +2164,8 @@ function PlayPageClient() {
 
     const episodeData = detailData.episodes[episodeIndex];
 
-    // 检查是否为短剧格式
-    if (episodeData && episodeData.startsWith('shortdrama:')) {
-      try {
-        const [, videoId, episode] = episodeData.split(':');
-        // 添加剧名参数以支持备用API fallback
-        const nameParam = detailData.drama_name ? `&name=${encodeURIComponent(detailData.drama_name)}` : '';
-        const response = await fetch(
-          `/api/shortdrama/parse?id=${videoId}&episode=${episode}${nameParam}`
-        );
-
-        if (response.ok) {
-          const result = await response.json();
-          const newUrl = applyVideoPlayProxy(result.url || '');
-          if (newUrl !== videoUrl) {
-            setVideoUrl(newUrl);
-          }
-        } else {
-          // 读取API返回的错误信息
-          try {
-            const errorData = await response.json();
-            setError(errorData.error || '短剧解析失败');
-          } catch {
-            setError('短剧解析失败');
-          }
-          setVideoUrl('');
-        }
-      } catch (err) {
-        console.error('短剧URL解析失败:', err);
-        setError('播放失败，请稍后再试');
-        setVideoUrl('');
-      }
-    } else {
-      // 普通视频格式
+    // 普通视频格式
+    {
       let newUrl = episodeData || '';
 
       // ✅ 关键修复：对于Emby源，如果有偏好音轨，添加AudioStreamIndex参数
@@ -2891,38 +2826,17 @@ function PlayPageClient() {
       title?: string
     ): Promise<SearchResult[]> => {
       try {
-        let detailResponse;
-
-        // 判断是否为短剧源
-        if (source === 'shortdrama') {
-          // 传递 title 参数以支持备用API fallback
-          // 优先使用 URL 参数的 title，因为 videoTitleRef 可能还未初始化
-          const dramaTitle = searchParams.get('title') || videoTitleRef.current || '';
-          const titleParam = dramaTitle ? `&name=${encodeURIComponent(dramaTitle)}` : '';
-          detailResponse = await fetch(
-            `/api/shortdrama/detail?id=${id}&episode=1${titleParam}`
-          );
-        } else {
-          // 所有其他源（包括 Emby）统一使用 /api/detail
-          // 添加 title 参数用于搜索匹配
-          const titleParam = title ? `&title=${encodeURIComponent(title)}` : '';
-          detailResponse = await fetch(
-            `/api/detail?source=${source}&id=${id}${titleParam}`
-          );
-        }
+        // 统一使用 /api/detail（含 Emby）
+        const titleParam = title ? `&title=${encodeURIComponent(title)}` : '';
+        const detailResponse = await fetch(
+          `/api/detail?source=${source}&id=${id}${titleParam}`
+        );
 
         if (!detailResponse.ok) {
           throw new Error('获取视频详情失败');
         }
 
         const detailData = (await detailResponse.json()) as SearchResult;
-
-        // 对于短剧源，检查 title 和 poster 是否有效
-        if (source === 'shortdrama') {
-          if (!detailData.title || !detailData.poster) {
-            throw new Error('短剧源数据不完整（缺少标题或海报）');
-          }
-        }
 
         // 注意：不检查episodes是否为空，因为有些源可能需要后续处理
         // 即使episodes为空，也返回数据，让调用方决定如何处理
@@ -3940,16 +3854,12 @@ function PlayPageClient() {
     const currentKey = currentSource && currentId ? `${currentSource}+${currentId}` : null;
     if (currentKey && favorites[currentKey]) return currentKey;
 
-    // 2. 精确匹配：豆瓣/Bangumi/短剧虚拟源
+    // 2. 精确匹配：豆瓣/Bangumi 虚拟源
     if (videoDoubanId) {
       const doubanKey = `douban+${videoDoubanId}`;
       if (favorites[doubanKey]) return doubanKey;
       const bangumiKey = `bangumi+${videoDoubanId}`;
       if (favorites[bangumiKey]) return bangumiKey;
-    }
-    if (shortdramaId) {
-      const sdKey = `shortdrama+${shortdramaId}`;
-      if (favorites[sdKey]) return sdKey;
     }
 
     // 3. 按 title 匹配：同一部片在不同源有不同 source+id，用标题兜底
@@ -3961,7 +3871,7 @@ function PlayPageClient() {
     }
 
     return null;
-  }, [currentSource, currentId, videoDoubanId, shortdramaId]);
+  }, [currentSource, currentId, videoDoubanId]);
 
   // 每当 source 或 id 变化时检查收藏状态（支持豆瓣/Bangumi等虚拟源）
   useEffect(() => {
@@ -3977,7 +3887,7 @@ function PlayPageClient() {
         console.error('检查收藏状态失败:', err);
       }
     })();
-  }, [currentSource, currentId, videoDoubanId, shortdramaId, findMatchedFavoriteKey]);
+  }, [currentSource, currentId, videoDoubanId, findMatchedFavoriteKey]);
 
   // 监听收藏数据更新事件（支持豆瓣/Bangumi等虚拟源）
   useEffect(() => {
@@ -3993,7 +3903,7 @@ function PlayPageClient() {
     );
 
     return unsubscribe;
-  }, [currentSource, currentId, videoDoubanId, shortdramaId, findMatchedFavoriteKey]);
+  }, [currentSource, currentId, videoDoubanId, findMatchedFavoriteKey]);
 
   // 自动更新收藏的集数和片源信息（支持豆瓣/Bangumi/短剧等虚拟源）
   useEffect(() => {
@@ -6450,7 +6360,6 @@ function PlayPageClient() {
           detail={detail}
           movieDetails={movieDetails}
           bangumiDetails={bangumiDetails}
-          shortdramaDetails={shortdramaDetails}
           movieComments={movieComments}
           commentsError={commentsError?.message || null}
           loadingMovieDetails={loadingMovieDetails}
@@ -6965,34 +6874,8 @@ function PlayPageClient() {
         for (const episodeIndex of episodeIndexes) {
           hasAttempted = true;
           try {
-            let episodeUrl = detail.episodes[episodeIndex];
+            const episodeUrl = detail.episodes[episodeIndex];
             if (!episodeUrl) continue;
-
-            // 检查是否为短剧格式，需要先解析
-            if (episodeUrl.startsWith('shortdrama:')) {
-              try {
-                const [, videoId, episode] = episodeUrl.split(':');
-                const nameParam = detail.drama_name ? `&name=${encodeURIComponent(detail.drama_name)}` : '';
-                const response = await fetch(
-                  `/api/shortdrama/parse?id=${videoId}&episode=${episode}${nameParam}`
-                );
-
-                if (response.ok) {
-                  const result = await response.json();
-                  episodeUrl = result.url || '';
-                  if (!episodeUrl) {
-                    console.warn(`第${episodeIndex + 1}集解析失败，跳过`);
-                    continue;
-                  }
-                } else {
-                  console.warn(`第${episodeIndex + 1}集解析失败，跳过`);
-                  continue;
-                }
-              } catch (parseError) {
-                console.error(`第${episodeIndex + 1}集短剧URL解析失败:`, parseError);
-                continue;
-              }
-            }
 
             // 检查是否是M3U8
             if (!episodeUrl.includes('.m3u8')) {

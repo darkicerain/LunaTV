@@ -95,42 +95,6 @@ export interface ShortDramaItem {
   source_key?: string;
 }
 
-// 短剧解析结果数据结构
-export interface ShortDramaParseResult {
-  code: number;
-  msg?: string;
-  data?: {
-    videoId: number;
-    videoName: string;
-    currentEpisode: number;
-    totalEpisodes: number;
-    parsedUrl: string;
-    proxyUrl: string;
-    cover: string;
-    description: string;
-    episode?: {
-      index: number;
-      label: string;
-      parsedUrl: string;
-      proxyUrl?: string;
-      title?: string;
-    };
-  };
-  metadata?: {
-    author?: string;
-    backdrop?: string;
-    vote_average?: number;
-    tmdb_id?: number;
-  };
-}
-
-// 短剧API响应数据结构
-export interface ShortDramaResponse<T> {
-  code: number;
-  msg?: string;
-  data: T;
-}
-
 // 存储接口
 export interface IStorage {
   // 播放记录相关

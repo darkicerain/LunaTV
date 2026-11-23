@@ -722,3 +722,47 @@ Docker（2999，91,897 档案）：
 - `/api/shortdrama/recommend`、`/list`、`/search` 响应中均含 `source_key`；`/api/detail?source=OK&id=132503` 200 带分集。
 - Playwright（宿主机 :3000）：`/browse?type=catalog&kind=short` 渲染 24 张卡；点 facet「AI漫剧」写入 `?type_name=…` 且切品类不丢；输入「首富」提交得到 `?type=catalog&kind=short&type_name=…&q=首富` 且结果正确过滤；清空输入提交仍执行空条件检索；`/shortdrama` 页卡片显示「6 集 / 18 集」角标，dev 日志中不再有 `/api/shortdrama/parse` 失败；卡片点击跳转 `/play?source=lz&id=166861` 正常出集。
 
+## 33. 卡片集数改为 `profiles.episode_count`、members 瘦身、搜索卡片显示人物、搜索自动翻页、删除短剧伪源接口
+
+### 33.1 新增 `catalog_profiles.episode_count`（显示用，与 `episode_count_max` 分离）
+
+列表接口（`ac=list`）没有 `vod_play_url`，同步链路拿不到真实分集数，`catalog_members.episode_group_cnt` 现网几乎全是 0；唯一稳定信号是 `vod_remarks`。
+
+- 新增 `src/lib/catalog/episode-count.ts`：`parseEpisodeCountFromRemarks()` 优先级「明确总集数（共/全 N 集）> 连载进度（更新至 N 集）> 裸数字+单位」，`HD/已完结/正片` 等电影备注直接判 0，`MAX_EPISODE_COUNT = 2000` 过滤脏数据；解析不出返回 0（=未知），调用方**保留原值不写 0**。`pickEpisodeCount()` 在「档案备注 / 成员备注 / 真实分集组数」中取最大。
+- `episode_count` 与去重用的 `episode_count_max`（`db/sqlite.ts` 的 `episodeConflict()`）**刻意分开**：前者只用于展示、单调递增不回退；后者是聚簇判据，不动。
+- 写入点：`upsertProfile()`（首次即解析 `vod_remarks`）、`updateProfileStats()`；`upsertMember()` 顺带把成员备注的推导值取大回填。
+- 历史补齐：`SqliteCatalogStore.auditEpisodeCounts(limit)` 两步 —— ① 纯 SQL 用 `episode_group_cnt` 批量回填；② 对 `episode_count = 0` 且有备注的档案做 keyset 分页（档案备注 + 最多 5 个成员备注），游标存 `catalog_meta.episode_audit_cursor`，由 cron「集数巡检」任务（`enableCatalogEpisodeAudit`，默认开、每次 2000 条）逐步跑完全库。
+- 读取路径：`profileHitColumns()`/`toSearchHit()` 输出 `episodeCount`，`api/catalog/search`、短剧/浏览/成人页卡片直接用它显示「N 集」。
+
+### 33.2 `catalog_members` 无用列瘦身
+
+删除 `first_seen_at`、`raw_year`（写入后无任何读取方）。**保留 `raw_title`**：后台「换源」面板显示原始标题。SQLite 用 `ALTER TABLE ... DROP COLUMN` 迁移，旧库自动瘦身。
+
+### 33.3 搜索卡片参照短剧卡片：显示导演/主演
+
+`profileHitColumns()` 增加关联子查询（实测 43ms）：
+
+```sql
+(SELECT GROUP_CONCAT(nm, ', ') FROM (
+  SELECT pe.name AS nm, MIN(CASE cp.role WHEN 'director' THEN 0 ELSE 1 END) AS pr
+  FROM catalog_cluster_people cp JOIN catalog_people pe ON pe.person_id = cp.person_id
+  WHERE cp.cluster_id = ${t}.cluster_id
+  GROUP BY pe.name ORDER BY pr, pe.name LIMIT 4)) AS people
+```
+
+`ORDER BY pr` 保证**导演优先、其次主演**，最多 4 人；`people` 经 `searchProfiles` → `api/catalog/search` → `VideoCard` 的人物行渲染（复用 `ShortDramaCard` 样式），浏览页搜索、成人页热门均已接上。
+
+### 33.4 搜索页不会自动翻页
+
+`CatalogSearchPanel` 挂 `IntersectionObserver` 监听底部哨兵自动取下一页；服务端 `searchProfiles(query, limit, offset)` 支持 `offset`（关键词检索在 `KEYWORD_CLUSTER_BUDGET = 400` 预算内做内存切片），此前 `offset > 0` 一律返回 `[]`。
+
+### 33.5 删除短剧伪源接口
+
+`/api/shortdrama/parse|detail|search|episode-count`、`src/lib/shortdrama.server.ts`、`shortdrama.client.ts` 的 `searchShortDramas`/`parseShortDrama*`、`types.ts` 的 `ShortDramaParseResult`/`ShortDramaResponse` 全部删除；播放页删除 `shortdramaDetails` 状态与 `shortdrama_id` URL 参数；卡片链接（`VideoCard`/`ShortDramaCard`/`HeroBanner`）对遗留 `source === 'shortdrama'` 条目改走 `/play?title=…&stype=shortdrama` 聚合检索。
+
+保留：`shortdrama` 作为收藏/记录的**类型**与遗留源键（`HomeClient` 筛选、`inferType`、`availableSources`、cron 跳过逻辑），以及仍被使用的 `/api/shortdrama/categories|list|recommend`；`ShortDramaConfig` 暂时保留（后台 tab 已注释）。
+
+### 验证
+
+`npx tsc --noEmit` 源码 0 error；`npx jest src/lib/__tests__ src/lib/catalog/__tests__ --runInBand --forceExit` 全绿（新增 `episode-count.test.ts` 9 例）；`pnpm build` 成功。
+

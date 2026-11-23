@@ -10,12 +10,16 @@ import type { CatalogSearchHit } from './types';
 type CatalogExtra = {
   cluster_id: string;
   catalog_member_count: number;
-  /** 目录展示字段：评分/更新时间/地区（前端展示用） */
+  /** 目录展示字段：评分/更新时间/地区/集数/人物（前端展示用） */
   catalog_meta: {
     doubanScore: number | null;
     tmdbScore: number | null;
     updatedAt: number | null;
     region: string | null;
+    /** 展示用集数（§33），0 表示未知 */
+    episodeCount: number;
+    /** 人物行：导演在前，其次主演（前端卡片展示） */
+    people: string | null;
   };
 };
 
@@ -57,7 +61,9 @@ function toSearchResult(h: CatalogSearchHit, m: CatalogSearchHit['members'][numb
       doubanScore: h.doubanScore ?? null,
       tmdbScore: h.tmdbScore ?? null,
       updatedAt: h.updatedAt ?? null,
-      region: h.region ?? null
+      region: h.region ?? null,
+      episodeCount: h.episodeCount ?? 0,
+      people: h.people ?? null
     }
   };
   return {

@@ -183,6 +183,14 @@ export async function POST(request: NextRequest) {
           cronConfig.catalogMetaLimit ??
           prev?.catalogMetaLimit ??
           DEFAULT_CRON_CONFIG.catalogMetaLimit,
+        enableCatalogEpisodeAudit:
+          cronConfig.enableCatalogEpisodeAudit ??
+          prev?.enableCatalogEpisodeAudit ??
+          DEFAULT_CRON_CONFIG.enableCatalogEpisodeAudit,
+        catalogEpisodeAuditLimit:
+          cronConfig.catalogEpisodeAuditLimit ??
+          prev?.catalogEpisodeAuditLimit ??
+          DEFAULT_CRON_CONFIG.catalogEpisodeAuditLimit,
         schedule: cronConfig.schedule ?? prev?.schedule ?? DEFAULT_CRON_CONFIG.schedule,
         enableSchedule:
           cronConfig.enableSchedule ?? prev?.enableSchedule ?? DEFAULT_CRON_CONFIG.enableSchedule,

@@ -34,6 +34,8 @@ export interface CatalogProfile {
   type_name?: string | null;
   poster?: string | null;
   episode_count_max: number;
+  /** 展示用集数（§33）：由更新备注/分集组数推导，只增不减；0 表示未知 */
+  episode_count?: number;
   primary_ext_type?: ExtIdType | null;
   primary_ext_id?: string | null;
   /** 地区/语言（豆瓣 countries/languages > TMDB origin_country/original_language > CMS vod_area/vod_lang） */
@@ -59,12 +61,11 @@ export interface CatalogMember {
   source_key: string;
   vod_id: string;
   cluster_id: string;
+  /** 源侧原始标题（仅后台换源面板排查判重用，前台卡片一律用档案字段） */
   raw_title: string;
-  raw_year: number;
   remarks?: string | null;
   episode_group_cnt: number;
   has_ext_id: number;
-  first_seen_at: number;
   last_seen_at: number;
   hit_count: number;
   miss_streak: number;
@@ -242,6 +243,9 @@ export interface CatalogSearchHit {
   /** 展示元数据的取信来源（douban/tmdb/cms） */
   metaSource?: string | null;
   metaRank?: number;
+  /** 展示用集数（0 = 未知）与人物行（导演在前，其次主演，最多 4 个） */
+  episodeCount?: number;
+  people?: string | null;
   memberCount: number;
   hitCount: number;
   state: string;

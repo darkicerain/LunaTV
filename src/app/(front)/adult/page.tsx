@@ -25,7 +25,10 @@ function catalogMetaOf(item: SearchResult) {
     typeName: item.type_name ?? null,
     updatedAt: (meta.updatedAt as number | null) ?? null,
     doubanScore: (meta.doubanScore as number | null) ?? null,
-    tmdbScore: (meta.tmdbScore as number | null) ?? null
+    tmdbScore: (meta.tmdbScore as number | null) ?? null,
+    // 集数与人物都取自 profiles（§33）
+    episodeCount: (meta.episodeCount as number | null) ?? null,
+    people: (meta.people as string | null) ?? null
   };
 }
 

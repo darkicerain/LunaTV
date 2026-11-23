@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/exhaustive-deps */
 
 import { useQueryClient } from '@tanstack/react-query';
-import { Bell, BellRing,ExternalLink, Heart, Link, PlayCircleIcon, Radio, Sparkles, Star, Trash2 } from 'lucide-react';
+import { Bell, BellRing,ExternalLink, Heart, Link, PlayCircleIcon, Radio, Sparkles, Star, Trash2, Users } from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import React, {
@@ -60,6 +60,10 @@ export interface VideoCardProps {
     updatedAt?: number | null;
     doubanScore?: number | null;
     tmdbScore?: number | null;
+    /** 集数（§33，profiles.episode_count），>1 时显示集数徽章 */
+    episodeCount?: number | null;
+    /** 人物行：导演在前，其次主演（§33，卡片下方蓝色胶囊） */
+    people?: string | null;
   };
   priority?: boolean; // 图片加载优先级（用于首屏可见图片）
   aiEnabled?: boolean; // AI功能是否启用（从父组件传递）
@@ -454,10 +458,11 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
     if (origin === 'live' && actualSource && actualId) {
       const url = `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
       router.prefetch(url);
-    } else if (actualSource === 'shortdrama' && actualId) {
-      const url = `/play?title=${encodeURIComponent(actualTitle.trim())}&shortdrama_id=${actualId}`;
+    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId) || actualSource === 'upcoming_release' || actualSource === 'douban' || actualSource === 'bangumi' || actualSource === 'shortdrama') {
+      // 遗留短剧收藏（source=shortdrama）没有真实源 id，按标题聚合搜索
+      const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${actualYear ? `&year=${actualYear}` : ''}${doubanIdParam}${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
       router.prefetch(url);
-    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId) || actualSource === 'upcoming_release' || actualSource === 'douban' || actualSource === 'bangumi') {
+    } else if (actualSource && actualId) {
       const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${actualYear ? `&year=${actualYear}` : ''}${doubanIdParam}${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
       router.prefetch(url);
     } else if (actualSource && actualId) {
@@ -482,12 +487,8 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
       // 直播内容跳转到直播页面
       const url = `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
       router.push(url);
-    } else if (actualSource === 'shortdrama' && actualId) {
-      // 短剧内容 - 使用shortdrama_id参数
-      const url = `/play?title=${encodeURIComponent(actualTitle.trim())}&shortdrama_id=${actualId}`;
-      router.push(url);
-    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId) || actualSource === 'upcoming_release' || actualSource === 'douban' || actualSource === 'bangumi') {
-      // 豆瓣内容 或 聚合搜索 或 即将上映 或 Bangumi番剧 - 只用标题和年份搜索
+    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId) || actualSource === 'upcoming_release' || actualSource === 'douban' || actualSource === 'bangumi' || actualSource === 'shortdrama') {
+      // 豆瓣内容 或 聚合搜索 或 即将上映 或 Bangumi番剧 或 遗留短剧收藏 - 只用标题和年份搜索
       const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${actualYear ? `&year=${actualYear}` : ''
         }${doubanIdParam}${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
       router.push(url);
@@ -523,12 +524,8 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
       // 直播内容跳转到直播页面
       const url = `/live?source=${actualSource.replace('live_', '')}&id=${actualId.replace('live_', '')}`;
       window.open(url, '_blank');
-    } else if (actualSource === 'shortdrama' && actualId) {
-      // 短剧内容 - 使用shortdrama_id参数
-      const url = `/play?title=${encodeURIComponent(actualTitle.trim())}&shortdrama_id=${actualId}`;
-      window.open(url, '_blank');
-    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId) || actualSource === 'upcoming_release' || actualSource === 'douban' || actualSource === 'bangumi') {
-      // 豆瓣内容 或 聚合搜索 或 即将上映 或 Bangumi番剧 - 只用标题和年份搜索
+    } else if (from === 'douban' || (isAggregate && !actualSource && !actualId) || actualSource === 'upcoming_release' || actualSource === 'douban' || actualSource === 'bangumi' || actualSource === 'shortdrama') {
+      // 豆瓣内容 或 聚合搜索 或 即将上映 或 Bangumi番剧 或 遗留短剧收藏 - 只用标题和年份搜索
       const url = `/play?title=${encodeURIComponent(actualTitle.trim())}${actualYear ? `&year=${actualYear}` : ''}${doubanIdParam}${actualSearchType ? `&stype=${actualSearchType}` : ''}${isAggregate ? '&prefer=true' : ''}${actualQuery ? `&stitle=${encodeURIComponent(actualQuery.trim())}` : ''}`;
       window.open(url, '_blank');
     } else if (actualSource && actualId) {
@@ -1264,6 +1261,8 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
               return false;
             };
             const metaBadges: string[] = [];
+            const epCount = Number(catalogMeta.episodeCount) || 0;
+            if (epCount > 1) metaBadges.push(`${epCount} 集`);
             if (catalogMeta.typeName) metaBadges.push(catalogMeta.typeName);
             if (catalogMeta.updatedAt) metaBadges.push(fmtCardDate(catalogMeta.updatedAt));
             if (catalogMeta.doubanScore) metaBadges.push(`豆瓣 ${catalogMeta.doubanScore.toFixed(1)}`);
@@ -1671,6 +1670,18 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(function VideoCard
               ></div>
             </div>
           </div>
+
+          {/* 人物行（§33）：仅本地目录卡片，导演在前、主演在后，样式与短剧卡片一致 */}
+          {catalogMeta?.people && (
+            <div className='flex items-center justify-center mt-1.5'>
+              <div className='flex min-w-0 items-center gap-1 rounded-full border border-blue-200/50 bg-linear-to-r from-blue-50 to-indigo-50 px-2 py-0.5 dark:border-blue-700/50 dark:from-blue-900/20 dark:to-indigo-900/20'>
+                <Users size={12} className='shrink-0 text-blue-600 dark:text-blue-400' />
+                <span className='truncate text-[10px] font-medium text-blue-700 dark:text-blue-300'>
+                  {catalogMeta.people}
+                </span>
+              </div>
+            </div>
+          )}
 
           {config.showSourceName && source_name && (() => {
             // 智能显示source_name：如果有上映状态标记，优先显示状态；否则显示来源

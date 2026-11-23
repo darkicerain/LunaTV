@@ -52,6 +52,9 @@ export async function listClusterSources(
   const store = getCatalogStore();
   if (!store || !clusterId) return [];
   const members: CatalogMember[] = await store.listMembers(clusterId);
+  // raw_year 已从 members 精简掉（§33）：年份统一取档案值
+  const profile = await store.getProfile(clusterId);
+  const profileYear = profile?.year ?? 0;
 
   const out: ClusterSourceItem[] = [];
   for (const m of members) {
@@ -60,7 +63,8 @@ export async function listClusterSources(
       sourceKey: m.source_key,
       vodId: m.vod_id,
       title: m.raw_title,
-      year: String(m.raw_year || ''),
+      // raw_year 已从 members 移除（§33）：换源面板改用档案年份
+      year: String(profileYear || ''),
       remarks: m.remarks,
       episodeCount: m.episode_group_cnt,
       cached: !!hit,

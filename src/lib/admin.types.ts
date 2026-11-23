@@ -223,6 +223,10 @@ export interface AdminConfig {
     enableCatalogMeta?: boolean;
     /** 每次定时任务处理的档案上限（默认 500；未命中的档案进入 30 天冷却，多次运行可覆盖全库） */
     catalogMetaLimit?: number;
+    /** 集数巡检（§33）：从更新备注补齐 profiles.episode_count，供卡片显示集数（默认 true） */
+    enableCatalogEpisodeAudit?: boolean;
+    /** 每次巡检的档案上限（默认 2000；按 cluster_id 游标推进，多轮可覆盖全库） */
+    catalogEpisodeAuditLimit?: number;
     /** 定时任务触发表达式（5 段 cron，默认每天 01:00）。自建部署由内置调度器按此触发 */
     schedule?: string;
     /** 是否启用内置定时调度（自建部署用；Vercel 由平台触发，此项无效） */
@@ -319,6 +323,8 @@ export const DEFAULT_CRON_CONFIG = {
   catalogIncrementalHours: 24,
   enableCatalogMeta: true,
   catalogMetaLimit: 500,
+  enableCatalogEpisodeAudit: true,
+  catalogEpisodeAuditLimit: 2000,
   schedule: '0 1 * * *',
   enableSchedule: true,
 } as const;

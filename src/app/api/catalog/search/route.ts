@@ -66,11 +66,11 @@ export async function GET(request: NextRequest) {
   if (store && mode !== 'live') {
     let hits: CatalogSearchHit[] = [];
     try {
-      hits = hasFilter || isBrowse
-        ? store.searchProfilesFiltered({ query: q, ...filters, limit, offset })
-        : offset === 0
-          ? store.searchProfiles(q, limit)
-          : [];
+      // 关键词检索也支持 offset：前端「加载更多」依赖它继续翻页（§33）
+      hits =
+        hasFilter || isBrowse
+          ? store.searchProfilesFiltered({ query: q, ...filters, limit, offset })
+          : store.searchProfiles(q, limit, offset);
     } catch {
       hits = [];
     }

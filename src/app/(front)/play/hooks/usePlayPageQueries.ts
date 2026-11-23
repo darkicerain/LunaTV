@@ -152,35 +152,3 @@ export function useBangumiDetailsQuery(
   });
 }
 
-// ============================================================================
-// Hook: 短剧详情查询
-// ============================================================================
-
-/**
- * Query options for shortdrama details
- */
-const shortdramaDetailsOptions = (shortdramaId?: string) => queryOptions({
-  queryKey: ['shortdrama', 'details', shortdramaId],
-  queryFn: async () => {
-    if (!shortdramaId) throw new Error('Shortdrama ID is required');
-    const response = await fetch(`/api/shortdrama/${shortdramaId}`);
-    if (!response.ok) throw new Error('Failed to fetch shortdrama details');
-    return response.json();
-  },
-  staleTime: 10 * 60 * 1000, // 10分钟
-  gcTime: 30 * 60 * 1000, // 30分钟
-  retry: 2,
-});
-
-/**
- * 短剧详情查询 Hook
- */
-export function useShortdramaDetailsQuery(
-  shortdramaId?: string,
-  enabled?: boolean
-): UseQueryResult<any, Error> {
-  return useQuery({
-    ...shortdramaDetailsOptions(shortdramaId),
-    enabled: enabled !== undefined ? enabled : !!shortdramaId,
-  });
-}

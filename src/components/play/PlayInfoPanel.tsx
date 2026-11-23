@@ -28,7 +28,6 @@ interface PlayInfoPanelProps {
   detail?: any;
   movieDetails?: any;
   bangumiDetails?: any;
-  shortdramaDetails?: any;
   movieComments: any[];
   commentsError?: string | null;
   loadingMovieDetails: boolean;
@@ -48,7 +47,7 @@ export default function PlayInfoPanel(props: PlayInfoPanelProps) {
     title, year, cover, sourceName, totalEpisodes, currentEpisodeIndex,
     episodeName, backdropUrl, tmdbPoster, tmdbOverview, tmdbRating, tmdbLogo, tmdbNumberOfSeasons,
     favorited, onToggleFavorite,
-    detail, movieDetails, bangumiDetails, shortdramaDetails,
+    detail, movieDetails, bangumiDetails,
     movieComments, commentsError, loadingMovieDetails, loadingBangumiDetails,
     loadingComments, loadingCelebrityWorks, selectedCelebrityName,
     celebrityWorks, onCelebrityClick, onClearCelebrity, videoDoubanId, currentSource,
@@ -62,7 +61,7 @@ export default function PlayInfoPanel(props: PlayInfoPanelProps) {
   // TMDB poster 优先，没有则用封面
   const posterUrl = tmdbPoster || (cover ? processImageUrl(cover) : null);
   // 简介：TMDB 优先
-  const overview = tmdbOverview || movieDetails?.plot_summary || bangumiDetails?.summary || shortdramaDetails?.desc || detail?.desc;
+  const overview = tmdbOverview || movieDetails?.plot_summary || bangumiDetails?.summary || detail?.desc;
   // 评分：TMDB 优先
   const displayRating = tmdbRating || (movieDetails?.rate ? parseFloat(movieDetails.rate) : null) || (bangumiDetails?.rating?.score ? parseFloat(bangumiDetails.rating.score) : null);
 
@@ -228,7 +227,7 @@ export default function PlayInfoPanel(props: PlayInfoPanelProps) {
         {activeTab === 'overview' && (
           <OverviewTab
             detail={detail} year={year} movieDetails={movieDetails}
-            bangumiDetails={bangumiDetails} shortdramaDetails={shortdramaDetails}
+            bangumiDetails={bangumiDetails}
             loadingMovieDetails={loadingMovieDetails} loadingBangumiDetails={loadingBangumiDetails}
             currentSource={currentSource} videoDoubanId={videoDoubanId}
           />

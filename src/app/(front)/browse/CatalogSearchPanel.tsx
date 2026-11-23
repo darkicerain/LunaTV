@@ -24,7 +24,10 @@ function catalogMetaOf(item: SearchResult) {
     typeName: item.type_name ?? null,
     updatedAt: (meta.updatedAt as number | null) ?? null,
     doubanScore: (meta.doubanScore as number | null) ?? null,
-    tmdbScore: (meta.tmdbScore as number | null) ?? null
+    tmdbScore: (meta.tmdbScore as number | null) ?? null,
+    // 集数与人物都取自 profiles（§33）
+    episodeCount: (meta.episodeCount as number | null) ?? null,
+    people: (meta.people as string | null) ?? null
   };
 }
 
@@ -88,6 +91,14 @@ export default function CatalogSearchPanel({
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  // 自动翻页：哨兵元素进入视口即加载下一页（与 /adult 一致，不必再手点"加载更多"）
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  // load/offset 的最新引用，供 IntersectionObserver 回调使用，
+  // 避免把 load 放进依赖数组导致观察器反复重建
+  const loadRef = useRef<(off: number, replace: boolean) => Promise<void>>(
+    async () => {},
+  );
+  const offsetRef = useRef(0);
 
   // 筛选项折叠状态（按分组标题）
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
@@ -124,6 +135,7 @@ export default function CatalogSearchPanel({
         setResults((prev) => (replace ? list : [...prev, ...list]));
         setHasMore(list.length >= pageSize);
         setOffset(off + list.length);
+        offsetRef.current = off + list.length;
       } catch {
         /* 取消或网络错误 */
       } finally {
@@ -133,11 +145,29 @@ export default function CatalogSearchPanel({
     [buildUrl]
   );
 
+  loadRef.current = load;
+
   // 条件变化时重新搜索
   useEffect(() => {
     const t = setTimeout(() => load(0, true), 350);
     return () => clearTimeout(t);
   }, [load]);
+
+  // 自动加载下一页：哨兵进入视口即继续请求（§33）
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void loadRef.current(offsetRef.current, false);
+        }
+      },
+      { rootMargin: '600px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, loading]);
 
   // 筛选项（分类/年份/地区/语言）：只随品类与关键词刷新，不随已选筛选项变化
   useEffect(() => {
@@ -339,15 +369,16 @@ export default function CatalogSearchPanel({
               没有找到匹配的结果
             </div>
           )}
-          {!loading && hasMore && (
-            <div className="text-center py-6">
-              <button
-                onClick={() => load(offset, false)}
-                className="px-4 py-2 rounded-lg bg-gray-200 text-gray-700 hover:bg-gray-300 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
-              >
-                加载更多
-              </button>
-            </div>
+          {/* 自动翻页：哨兵进入视口自动加载下一页；加载中显示提示（§33） */}
+          {hasMore && (
+            <>
+              <div ref={sentinelRef} aria-hidden="true" className="h-px" />
+              {loading && (
+                <div className="text-center text-gray-400 dark:text-gray-500 py-4 text-sm">
+                  加载更多…
+                </div>
+              )}
+            </>
           )}
       </div>
     </div>

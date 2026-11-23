@@ -39,6 +39,8 @@ export interface IMCatalogStoreApi {
   upsertProfile(p: CatalogProfile): Promise<void>;
   incrementProfileHit(clusterId: string, ts: number): Promise<void>;
   updateProfileStats(clusterId: string, ts: number): Promise<void>;
+  /** 集数巡检（§33）：从备注/分集组数补齐 profiles.episode_count */
+  auditEpisodeCounts(limit: number): Promise<{ scanned: number; updated: number }>;
 
   getMember(sourceKey: string, vodId: string): Promise<CatalogMember | null>;
   listMembers(clusterId: string): Promise<CatalogMember[]>;
@@ -212,7 +214,7 @@ export interface IMCatalogStoreApi {
   lookupRecordKey(oldKey: string): Promise<{ cluster_id: string; resolved: number } | null>;
 
   /* ---------- 档案检索（只读） ---------- */
-  searchProfiles(query: string, limit?: number): CatalogSearchHit[];
+  searchProfiles(query: string, limit?: number, offset?: number): CatalogSearchHit[];
   searchProfilesFiltered(q: ProfileFilterQuery): CatalogSearchHit[];
   /** 某个 kind 下各源侧分类（type_name）的档案计数（成人频道分类标签行，§16 C3） */
   listKindTypeNames(kind: string): Array<{ name: string; count: number }>;

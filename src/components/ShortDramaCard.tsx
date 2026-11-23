@@ -82,7 +82,7 @@ function ShortDramaCard({
     link ??
     (sourceKey
       ? `/play?source=${sourceKey}&id=${drama.id}&title=${encodeURIComponent(drama.name)}`
-      : `/play?title=${encodeURIComponent(drama.name)}&shortdrama_id=${drama.id}`);
+      : `/play?title=${encodeURIComponent(drama.name)}&stype=shortdrama`);
 
   // 🚀 TanStack Query - 获取收藏状态
   const { data: favoritedStatus } = useIsFavoritedQuery(source, id);

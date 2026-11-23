@@ -1655,7 +1655,7 @@ function HomeClient({ initialConfig }: {
                 <ScrollableRow enableVirtualization={true}>
                   {hotAdults.map((item, index) => {
                     // 与短剧热门一致的卡片样式（§19）。数据映射自本地目录结果
-                    const meta = (item as SearchResult & { catalog_meta?: { doubanScore?: number | null; updatedAt?: number | null } }).catalog_meta;
+                    const meta = (item as SearchResult & { catalog_meta?: { doubanScore?: number | null; updatedAt?: number | null; episodeCount?: number | null; people?: string | null } }).catalog_meta;
                     const link = `/play?source=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.id)}&title=${encodeURIComponent(item.title)}${item.year ? `&year=${encodeURIComponent(item.year)}` : ''}${item.douban_id ? `&douban_id=${item.douban_id}` : ''}`;
                     return (
                       <ShortDramaCard
@@ -1666,8 +1666,8 @@ function HomeClient({ initialConfig }: {
                           cover: item.poster,
                           update_time: meta?.updatedAt ? new Date(meta.updatedAt).toISOString() : '',
                           score: 0,
-                          episode_count: 0,
-                          author: item.type_name || undefined,
+                          episode_count: meta?.episodeCount ?? 0,
+                          author: meta?.people || item.type_name || undefined,
                           vote_average: meta?.doubanScore ?? undefined,
                         }}
                         link={link}

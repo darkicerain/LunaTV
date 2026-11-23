@@ -16,7 +16,6 @@ interface VideoInfoSectionProps {
   detail?: any;
   movieDetails?: any;
   bangumiDetails?: any;
-  shortdramaDetails?: any;
   movieComments: any[];
   commentsError?: string;
   loadingMovieDetails: boolean;
@@ -33,7 +32,7 @@ interface VideoInfoSectionProps {
 function VideoInfoSection(props: VideoInfoSectionProps) {
   const {
     videoTitle, videoYear, videoDoubanId, currentSource, favorited, onToggleFavorite,
-    detail, movieDetails, bangumiDetails, shortdramaDetails, movieComments, commentsError,
+    detail, movieDetails, bangumiDetails, movieComments, commentsError,
     loadingMovieDetails, loadingBangumiDetails, loadingComments, loadingCelebrityWorks,
     selectedCelebrityName, celebrityWorks, onCelebrityClick, onClearCelebrity, processImageUrl
   } = props;
@@ -282,16 +281,15 @@ function VideoInfoSection(props: VideoInfoSectionProps) {
               )}
 
               {/* 短剧详细信息 */}
-              {(detail?.source === 'shortdrama' || shortdramaDetails) && (
+              {detail?.source === 'shortdrama' && (
                 <div className='mb-4 shrink-0'>
                   <div className='space-y-2 text-sm'>
                     {/* 集数信息 */}
-                    {((detail?.source === 'shortdrama' && detail?.episodes && detail.episodes.length > 0) ||
-                      (shortdramaDetails?.episodes && shortdramaDetails.episodes.length > 0)) && (
+                    {detail?.episodes && detail.episodes.length > 0 && (
                       <div className='flex flex-wrap gap-2'>
                         <span className='relative group bg-linear-to-r from-blue-500/90 to-indigo-500/90 dark:from-blue-600/90 dark:to-indigo-600/90 text-white px-3 py-1 rounded-full text-xs font-medium shadow-md hover:shadow-lg hover:shadow-blue-500/30 transition-all duration-300 hover:scale-105'>
                           <span className='absolute inset-0 bg-linear-to-r from-blue-400 to-indigo-400 rounded-full opacity-0 group-hover:opacity-20 blur transition-opacity duration-300'></span>
-                          <span className='relative'>共{(shortdramaDetails?.episodes || detail?.episodes)?.length}集</span>
+                          <span className='relative'>共{detail.episodes.length}集</span>
                         </span>
                         <span className='relative group bg-linear-to-r from-green-500/90 to-emerald-500/90 dark:from-green-600/90 dark:to-emerald-600/90 text-white px-3 py-1 rounded-full text-xs font-medium shadow-md hover:shadow-lg hover:shadow-green-500/30 transition-all duration-300 hover:scale-105'>
                           <span className='absolute inset-0 bg-linear-to-r from-green-400 to-emerald-400 rounded-full opacity-0 group-hover:opacity-20 blur transition-opacity duration-300'></span>
@@ -299,7 +297,7 @@ function VideoInfoSection(props: VideoInfoSectionProps) {
                         </span>
                         <span className='relative group bg-linear-to-r from-purple-500/90 to-pink-500/90 dark:from-purple-600/90 dark:to-pink-600/90 text-white px-3 py-1 rounded-full text-xs font-medium shadow-md hover:shadow-lg hover:shadow-purple-500/30 transition-all duration-300 hover:scale-105'>
                           <span className='absolute inset-0 bg-linear-to-r from-purple-400 to-pink-400 rounded-full opacity-0 group-hover:opacity-20 blur transition-opacity duration-300'></span>
-                          <span className='relative'>{shortdramaDetails?.year || detail?.year}年</span>
+                          <span className='relative'>{detail?.year}年</span>
                         </span>
                       </div>
                     )}
@@ -308,37 +306,12 @@ function VideoInfoSection(props: VideoInfoSectionProps) {
               )}
 
               {/* 剧情简介 */}
-              {(shortdramaDetails?.desc || detail?.desc || bangumiDetails?.summary || movieDetails?.plot_summary) && (
+              {(detail?.desc || bangumiDetails?.summary || movieDetails?.plot_summary) && (
                 <div
                   className='mt-0 text-base leading-relaxed opacity-90 overflow-y-auto pr-2 flex-1 min-h-0 scrollbar-hide'
                   style={{ whiteSpace: 'pre-line' }}
                 >
-                  {movieDetails?.plot_summary || shortdramaDetails?.desc || bangumiDetails?.summary || detail?.desc}
-                </div>
-              )}
-
-              {/* 短剧元数据（备用API提供） */}
-              {shortdramaDetails?.metadata && (
-                <div className='mt-4 space-y-3 border-t border-gray-200 dark:border-gray-700 pt-4'>
-                  {/* 评分 */}
-                  {shortdramaDetails.metadata.vote_average > 0 && (
-                    <div className='flex items-center gap-2'>
-                      <span className='text-yellow-500'>⭐</span>
-                      <span className='font-semibold text-gray-800 dark:text-gray-200'>
-                        {shortdramaDetails.metadata.vote_average.toFixed(1)}
-                      </span>
-                      <span className='text-sm text-gray-500 dark:text-gray-400'>/ 10</span>
-                    </div>
-                  )}
-                  {/* 演员 */}
-                  {shortdramaDetails.metadata.author && (
-                    <div className='flex items-start gap-2'>
-                      <span className='text-gray-600 dark:text-gray-400 shrink-0'>🎭 演员:</span>
-                      <span className='text-gray-800 dark:text-gray-200'>
-                        {shortdramaDetails.metadata.author}
-                      </span>
-                    </div>
-                  )}
+                  {movieDetails?.plot_summary || bangumiDetails?.summary || detail?.desc}
                 </div>
               )}
 

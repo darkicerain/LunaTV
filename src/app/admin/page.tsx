@@ -424,6 +424,10 @@ interface CronConfig {
   enableCatalogMeta: boolean;
   /** 每次定时任务处理的档案上限 */
   catalogMetaLimit: number;
+  /** 集数巡检：从更新备注补齐档案集数（供卡片显示） */
+  enableCatalogEpisodeAudit: boolean;
+  /** 每次巡检的档案上限 */
+  catalogEpisodeAuditLimit: number;
   /** 定时任务触发表达式（5 段 cron） */
   schedule: string;
   /** 是否启用内置定时调度（自建部署） */
@@ -5348,6 +5352,12 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
           config.CronConfig.enableCatalogMeta ?? DEFAULT_CRON_CONFIG.enableCatalogMeta,
         catalogMetaLimit:
           config.CronConfig.catalogMetaLimit ?? DEFAULT_CRON_CONFIG.catalogMetaLimit,
+        enableCatalogEpisodeAudit:
+          config.CronConfig.enableCatalogEpisodeAudit ??
+          DEFAULT_CRON_CONFIG.enableCatalogEpisodeAudit,
+        catalogEpisodeAuditLimit:
+          config.CronConfig.catalogEpisodeAuditLimit ??
+          DEFAULT_CRON_CONFIG.catalogEpisodeAuditLimit,
         schedule: config.CronConfig.schedule ?? DEFAULT_CRON_CONFIG.schedule,
         enableSchedule: config.CronConfig.enableSchedule ?? DEFAULT_CRON_CONFIG.enableSchedule,
       });
@@ -6158,6 +6168,63 @@ const SiteConfigComponent = ({ config, refreshConfig }: { config: AdminConfig | 
             <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
               每次定时任务最多扫描的档案数（豆瓣匹配、TMDB 匹配、元数据充实各自计数）。调大可加快覆盖速度，
               但单次耗时更长；调小则更平滑。
+            </p>
+          </div>
+        )}
+
+        {/* 集数巡检 */}
+        <div className='mb-4'>
+          <label className='flex items-center justify-between text-sm font-medium text-gray-700 dark:text-gray-300'>
+            <span>视频目录集数巡检</span>
+            <button
+              type='button'
+              onClick={() =>
+                setCronSettings((prev) => ({
+                  ...prev,
+                  enableCatalogEpisodeAudit: !prev.enableCatalogEpisodeAudit,
+                }))
+              }
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 ${
+                cronSettings.enableCatalogEpisodeAudit
+                  ? 'bg-green-600'
+                  : 'bg-gray-300 dark:bg-gray-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-200 ${
+                  cronSettings.enableCatalogEpisodeAudit ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </label>
+          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+            苹果CMS 的列表接口不返回分集数，卡片上的「N 集」改由档案的 episode_count 提供。
+            该任务从已有的更新备注（&quot;更新至20集&quot; / &quot;共80集&quot;）批量推导集数，
+            按档案 ID 游标分批推进，只补空值不会覆盖已知数据。
+          </p>
+        </div>
+
+        {cronSettings.enableCatalogEpisodeAudit && (
+          <div className='mb-4 ml-4'>
+            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+              每次巡检的档案上限
+            </label>
+            <input
+              type='number'
+              min={0}
+              max={20000}
+              value={cronSettings.catalogEpisodeAuditLimit}
+              onChange={(e) =>
+                setCronSettings((prev) => ({
+                  ...prev,
+                  catalogEpisodeAuditLimit: Math.max(0, Number(e.target.value)),
+                }))
+              }
+              className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+            />
+            <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+              每次定时任务最多解析的档案数（只解析没有集数的档案）。跑完一轮会自动从头再来，
+              因此维持默认值即可让全库逐步补齐。
             </p>
           </div>
         )}

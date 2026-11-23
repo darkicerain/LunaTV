@@ -19,6 +19,7 @@ import {
   DEDUP_WEIGHTS,
   REVIEW_SCORE_FLOOR,
 } from '../dedup-rules';
+import { parseEpisodeCountFromRemarks, pickEpisodeCount } from '../episode-count';
 import { kindFromTypeName } from '../kinds';
 import {
   FACET_NORM_VERSION,
@@ -97,6 +98,9 @@ interface ProfileSearchRow {
   hit_count: number;
   state: string;
   updated_at?: number;
+  /** 展示用集数与人物行（§33）：人物由 SELECT 里的子查询附带，可能为空 */
+  episode_count?: number;
+  people?: string | null;
 }
 
 /** 外部 ID 匹配失败后，多久之内不再重复尝试（§23：避免长跑反复空转） */
@@ -134,8 +138,18 @@ function kindFilterSql(kinds?: string[]): { sql: string; params: unknown[] } {
  * 评分/投票数只在 catalog_external_ids 存储，这里以标量子查询附带（CATALOG_DECISIONS §18）。
  */ const profileHitColumns = (t: string) => `
   ${t}.cluster_id, ${t}.canonical_title, ${t}.norm_title, ${t}.season_token, ${t}.year, ${t}.kind,
-  ${t}.type_name, ${t}.poster, ${t}.primary_ext_type, ${t}.primary_ext_id,
+  ${t}.type_name, ${t}.poster, ${t}.episode_count, ${t}.primary_ext_type, ${t}.primary_ext_id,
   ${t}.region, ${t}.language, ${t}.summary, ${t}.remarks,
+  -- 卡片人物行（§33）：导演优先，其次主演，最多 4 个名字；同名多角色只保留优先级最高的一次
+  (SELECT GROUP_CONCAT(nm, ', ') FROM (
+      SELECT pe.name AS nm, MIN(CASE cp.role WHEN 'director' THEN 0 ELSE 1 END) AS pr
+      FROM catalog_cluster_people cp
+      JOIN catalog_people pe ON pe.person_id = cp.person_id
+      WHERE cp.cluster_id = ${t}.cluster_id
+      GROUP BY pe.name
+      ORDER BY pr, pe.name
+      LIMIT 4
+  )) AS people,
   (SELECT e.rating FROM catalog_external_ids e
     WHERE e.cluster_id = ${t}.cluster_id AND e.id_type = 'douban' AND e.rating IS NOT NULL
     LIMIT 1) AS douban_score,
@@ -176,6 +190,8 @@ function toSearchHit(
     updatedAt: p.updated_at ?? null,
     metaSource: p.meta_source,
     metaRank: p.meta_rank,
+    episodeCount: p.episode_count ?? 0,
+    people: p.people ?? null,
     memberCount: p.member_count,
     hitCount: p.hit_count,
     state: p.state,
@@ -266,6 +282,8 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     for (const ddl of [
       `ALTER TABLE catalog_profiles ADD COLUMN meta_source TEXT NOT NULL DEFAULT 'cms'`,
       `ALTER TABLE catalog_profiles ADD COLUMN meta_rank INTEGER NOT NULL DEFAULT 1`,
+      // 展示用集数（§33）：列表接口拿不到 vod_play_url，由备注/分集组数推导后落列
+      `ALTER TABLE catalog_profiles ADD COLUMN episode_count INTEGER NOT NULL DEFAULT 0`,
     ]) {
       try {
         this.db.exec(ddl);
@@ -296,6 +314,10 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       `ALTER TABLE catalog_members DROP COLUMN region`,
       `ALTER TABLE catalog_members DROP COLUMN language`,
       `ALTER TABLE catalog_members DROP COLUMN summary`,
+      // members 精简（§33）：first_seen_at 只有写入没有任何读取；
+      // raw_year 与 profiles.year 同源（都来自归一化结果），换源面板改用档案年份
+      `ALTER TABLE catalog_members DROP COLUMN first_seen_at`,
+      `ALTER TABLE catalog_members DROP COLUMN raw_year`,
       `ALTER TABLE catalog_profiles DROP COLUMN douban_score`,
       `ALTER TABLE catalog_profiles DROP COLUMN douban_votes`,
       `ALTER TABLE catalog_profiles DROP COLUMN tmdb_score`,
@@ -527,11 +549,11 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       .prepare(
         `INSERT INTO catalog_profiles (
           cluster_id, canonical_title, norm_title, season_token, year, kind, type_name,
-          poster, episode_count_max, primary_ext_type, primary_ext_id,
+          poster, episode_count_max, episode_count, primary_ext_type, primary_ext_id,
           region, language, summary, remarks,
           meta_source, meta_rank, member_count,
           hit_count, norm_version, state, created_at, updated_at, last_confirmed_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(cluster_id) DO UPDATE SET
           canonical_title = CASE WHEN excluded.meta_rank >= catalog_profiles.meta_rank
                                  THEN excluded.canonical_title ELSE catalog_profiles.canonical_title END,
@@ -559,6 +581,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
                          ELSE catalog_profiles.summary END,
           remarks = COALESCE(excluded.remarks, catalog_profiles.remarks),
           episode_count_max = MAX(excluded.episode_count_max, catalog_profiles.episode_count_max),
+          episode_count = MAX(excluded.episode_count, catalog_profiles.episode_count),
           primary_ext_type = COALESCE(excluded.primary_ext_type, catalog_profiles.primary_ext_type),
           primary_ext_id = COALESCE(excluded.primary_ext_id, catalog_profiles.primary_ext_id),
           meta_source = CASE WHEN excluded.meta_rank > catalog_profiles.meta_rank
@@ -578,6 +601,7 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         p.type_name ?? null,
         p.poster ?? null,
         p.episode_count_max ?? 0,
+        p.episode_count ?? 0,
         p.primary_ext_type ?? null,
         p.primary_ext_id ?? null,
         p.region ?? null,
@@ -932,10 +956,11 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         `UPDATE catalog_profiles SET
           member_count = (SELECT COUNT(*) FROM catalog_members WHERE cluster_id = ? AND state = 'active'),
           episode_count_max = (SELECT IFNULL(MAX(episode_group_cnt), 0) FROM catalog_members WHERE cluster_id = ?),
+          episode_count = MAX(episode_count, (SELECT IFNULL(MAX(episode_group_cnt), 0) FROM catalog_members WHERE cluster_id = ?)),
           updated_at = ?
          WHERE cluster_id = ?`,
       )
-      .run(clusterId, clusterId, ts, clusterId);
+      .run(clusterId, clusterId, clusterId, ts, clusterId);
   }
 
   async getMember(
@@ -960,13 +985,12 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     this.db
       .prepare(
         `INSERT INTO catalog_members (
-          source_key, vod_id, cluster_id, raw_title, raw_year, remarks,
-          episode_group_cnt, has_ext_id, first_seen_at, last_seen_at, hit_count, miss_streak, state
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+          source_key, vod_id, cluster_id, raw_title, remarks,
+          episode_group_cnt, has_ext_id, last_seen_at, hit_count, miss_streak, state
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(source_key, vod_id) DO UPDATE SET
           cluster_id = excluded.cluster_id,
           raw_title = excluded.raw_title,
-          raw_year = excluded.raw_year,
           remarks = COALESCE(excluded.remarks, catalog_members.remarks),
           episode_group_cnt = excluded.episode_group_cnt,
           has_ext_id = excluded.has_ext_id,
@@ -980,11 +1004,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         m.vod_id,
         m.cluster_id,
         m.raw_title,
-        m.raw_year ?? 0,
         m.remarks ?? null,
         m.episode_group_cnt ?? 0,
         m.has_ext_id ?? 0,
-        m.first_seen_at,
         m.last_seen_at,
         m.hit_count ?? 0,
         m.miss_streak ?? 0,
@@ -1475,6 +1497,10 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
         type_name: c.typeName ?? null,
         poster: c.poster ?? null,
         episode_count_max: c.episodeGroupCount ?? 0,
+        episode_count: pickEpisodeCount([
+          c.episodeGroupCount,
+          parseEpisodeCountFromRemarks(c.remarks)
+        ]),
         primary_ext_type: null,
         primary_ext_id: null,
         region,
@@ -1499,11 +1525,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       vod_id: c.vodId,
       cluster_id: clusterId,
       raw_title: c.title,
-      raw_year: norm.year,
       remarks: c.remarks ?? null,
       episode_group_cnt: c.episodeGroupCount ?? 0,
       has_ext_id: this.extIdsOf(c).length > 0 ? 1 : 0,
-      first_seen_at: now,
       last_seen_at: now,
       hit_count: 0,
       miss_streak: 0,
@@ -1520,10 +1544,21 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
              region = COALESCE(region, ?),
              language = COALESCE(language, ?),
              summary = COALESCE(summary, ?),
-             remarks = COALESCE(?, remarks)
+             remarks = COALESCE(?, remarks),
+             episode_count = MAX(episode_count, ?)
            WHERE cluster_id = ?`,
         )
-        .run(region, language, c.summary ?? null, c.remarks ?? null, clusterId);
+        .run(
+          region,
+          language,
+          c.summary ?? null,
+          c.remarks ?? null,
+          pickEpisodeCount([
+            c.episodeGroupCount,
+            parseEpisodeCountFromRemarks(c.remarks)
+          ]),
+          clusterId,
+        );
     }
     // CMS 自带的豆瓣评分随外部 ID 一起写入（§23）：之前用单独的 UPDATE 补写，
     // 但它先于下面的 addExtId 执行，新档案的外部 ID 行还不存在 → 评分被静默丢弃。
@@ -1815,6 +1850,89 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
       .run(key, value);
   }
 
+  /**
+   * 集数巡检（CATALOG_DECISIONS §33）：把可从更新备注读出的集数补齐到 profiles.episode_count。
+   *
+   * 两步：
+   *  1) 纯 SQL：已有真实分集组数（episode_group_cnt）的档案直接取最大值；
+   *  2) JS 解析备注："共80集"/"更新至20集" 等，取档案备注与各成员备注里的最大值。
+   * 用 cluster_id 做游标（keyset 分页）而不是重复扫同一批，未命中的档案不会每次重排在前。
+   */
+  async auditEpisodeCounts(limit: number): Promise<{ scanned: number; updated: number }> {
+    const cap = Math.max(1, Math.min(limit, 5000));
+    const CURSOR_KEY = 'episode_audit_cursor';
+
+    // 1) 真实分集组数直接回填（一次 UPDATE，无解析成本）
+    const backfill = this.db
+      .prepare(
+        `UPDATE catalog_profiles SET episode_count =
+           (SELECT IFNULL(MAX(episode_group_cnt), 0) FROM catalog_members m
+             WHERE m.cluster_id = catalog_profiles.cluster_id AND m.state = 'active')
+         WHERE state = 'active' AND episode_count = 0
+           AND EXISTS (SELECT 1 FROM catalog_members m
+                        WHERE m.cluster_id = catalog_profiles.cluster_id
+                          AND m.state = 'active' AND m.episode_group_cnt > 0)`,
+      )
+      .run();
+    let updated = Number(backfill?.changes ?? 0);
+    // 2) 备注解析：按游标分批推进
+    let cursor = '';
+    try {
+      const row = this.db
+        .prepare('SELECT value FROM catalog_meta WHERE key = ?')
+        .get(CURSOR_KEY) as { value: string } | undefined;
+      cursor = row ? String(row.value) : '';
+    } catch {
+      cursor = '';
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT p.cluster_id, p.remarks,
+                (SELECT GROUP_CONCAT(x, '|') FROM (
+                   SELECT remarks AS x FROM catalog_members
+                   WHERE cluster_id = p.cluster_id AND state = 'active'
+                     AND remarks IS NOT NULL AND remarks <> ''
+                   LIMIT 5
+                )) AS member_remarks
+         FROM catalog_profiles p
+         WHERE p.state = 'active' AND p.episode_count = 0 AND p.cluster_id > ?
+           AND ((p.remarks IS NOT NULL AND p.remarks <> '')
+                OR EXISTS (SELECT 1 FROM catalog_members m
+                            WHERE m.cluster_id = p.cluster_id
+                              AND m.state = 'active' AND m.remarks IS NOT NULL AND m.remarks <> ''))
+         ORDER BY p.cluster_id
+         LIMIT ?`,
+      )
+      .all(cursor, cap) as Array<{
+      cluster_id: string;
+      remarks: string | null;
+      member_remarks: string | null;
+    }>;
+
+    const update = this.db.prepare(
+      'UPDATE catalog_profiles SET episode_count = ? WHERE cluster_id = ?',
+    );
+    for (const r of rows) {
+      const fromMembers = (r.member_remarks ?? '')
+        .split('|')
+        .map((s) => parseEpisodeCountFromRemarks(s));
+      const best = pickEpisodeCount([
+        parseEpisodeCountFromRemarks(r.remarks),
+        ...fromMembers,
+      ]);
+      if (best > 0) {
+        update.run(best, r.cluster_id);
+        updated++;
+      }
+    }
+
+    const last = rows.length ? rows[rows.length - 1].cluster_id : '';
+    // 本批取满说明还有后续，推进游标；取不满说明扫完全库，重置以便下轮从头再来
+    this.setMeta(CURSOR_KEY, rows.length === cap ? last : '');
+    return { scanned: rows.length, updated };
+  }
+
   /* ---------------- 成员衰减 ---------------- */
 
   async decayMembers(
@@ -1961,10 +2079,11 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     return result;
   }
 
-  searchProfiles(query: string, limit = 20): CatalogSearchHit[] {
+  searchProfiles(query: string, limit = 20, offset = 0): CatalogSearchHit[] {
     const q = query.trim();
     if (!q) return [];
     const cap = Math.max(1, Math.min(limit, 50));
+    const from = Math.max(0, offset);
     const ids = this.collectKeywordClusters(q);
     if (ids.length === 0) return [];
 
@@ -1981,7 +2100,9 @@ export class SqliteCatalogStore implements IMCatalogStoreApi {
     hits.sort(
       (a, b) => b.hitCount - a.hitCount || b.memberCount - a.memberCount,
     );
-    return hits.slice(0, cap);
+    // 关键词检索的候选集本身有上限（KEYWORD_CLUSTER_BUDGET），
+    // 分页直接在内存里切片，保证「加载更多」能继续往后翻（§33）
+    return hits.slice(from, from + cap);
   }
 
   /**

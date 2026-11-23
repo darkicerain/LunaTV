@@ -61,6 +61,11 @@ interface CronStats {
       enriched: number;
       duration: number;
     };
+    catalogEpisodeAudit?: {
+      scanned: number;
+      updated: number;
+      duration: number;
+    };
   };
   memoryUsed: number;
   dbQueries: number;
@@ -493,6 +498,34 @@ async function cronJob() {
       }
       console.log(`✅ 视频目录增量更新完成 (耗时: ${duration}ms)`);
       return { sources: sites.length, ran, ingested: result.ingested };
+    })(),
+
+    // 集数巡检（§33）：列表接口没有 vod_play_url，卡片集数改由 profiles.episode_count 提供。
+    // 这里从已有的 vod_remarks（"更新至20集"/"共80集"）批量推导，按 cluster_id 游标推进。
+    (async () => {
+      const config = await getConfig();
+      const cronConfig = config.CronConfig || DEFAULT_CRON_CONFIG;
+      if (cronConfig.enableCatalogEpisodeAudit === false) {
+        console.log('⏭️ 集数巡检已关闭，跳过');
+        return { skipped: true };
+      }
+      const { getCatalogStore } = await import('@/lib/catalog/db');
+      const store = getCatalogStore();
+      if (!store) return { skipped: true, reason: 'catalog-disabled' };
+      console.log('🔢 视频目录集数巡检...');
+      const start = Date.now();
+      const limit = cronConfig.catalogEpisodeAuditLimit ?? 2000;
+      const result = await store.auditEpisodeCounts(limit);
+      const duration = Date.now() - start;
+      if (currentCronStats) {
+        currentCronStats.tasks.catalogEpisodeAudit = {
+          scanned: result.scanned,
+          updated: result.updated,
+          duration
+        };
+      }
+      console.log(`✅ 集数巡检完成 (耗时: ${duration}ms)：检查 ${result.scanned} 个档案，补齐 ${result.updated} 个`);
+      return result;
     })(),
 
     // 视频目录元数据同步（§23）：为 tv/movie 档案匹配豆瓣/TMDB ID 并充实评分等元数据。

@@ -13,6 +13,9 @@
 - 🧑‍💼 独立后台布局：前台组件不再挂载于 `/admin`；后台配置拆分为二级菜单/分区页；源浏览器移至 `/admin/source-browser`；`admin_config` 改为 key/value 多行结构
 - ⏱️ 定时任务后台可配置：Cron 表达式与开关（播放记录刷新、视频目录增量同步、目录元数据同步）可在后台调整，新增内置调度器，按苹果 CMS 分页能力做按量增量更新
 - 🧾 用户记录本地 ID 化（双写灰度）：播放记录/收藏可关联本地档案 ID，提供 `/api/catalog/migrate-records` 迁移入口
+- 🔢 卡片集数改由目录档案提供：`catalog_profiles` 新增 `episode_count`，同步时从 `vod_remarks`（「更新至20集」/「共80集」）推导，并有后台定时任务「集数巡检」按游标批量补齐历史档案（每次 2000 条，可关闭/调量）。列表接口没有 `vod_play_url`，这是现网唯一稳定的集数信号；显示用列与判重用的 `episode_count_max` 分开，互不影响
+- 👥 搜索卡片显示主创：目录检索结果为每张卡片附带最多 4 位主创，**导演优先、其次主演**，浏览页搜索与「成人热门」均展示
+- 🔎 搜索页自动翻页：滚动到底部自动加载下一页（`IntersectionObserver`），服务端 `/api/catalog/search` 支持 `offset`
 
 ### Changed
 
@@ -22,6 +25,8 @@
 - 🔍 浏览页搜索保留筛选上下文：提交关键词、点击搜索建议、切换品类都不再丢弃 URL 上的 `kind`/分类/年份/地区/语言（面板筛选本身也改为 URL 驱动）；「影视资源」Tab 允许空关键词检索（只按分类浏览），输入框内新增「搜索」按钮
 - 🎨 `/browse` 顶部 Tab 边框改为贴着内容自适应：由 `flex` + `min-w-[110px]` + 选中项 `scale-105` 改为 `grid grid-cols-4 w-fit`，四格等宽、选中不再抖动
 - 🧩 用户菜单不再展示版本号与「数据存储：xxx」，相关的版本检查请求一并停用
+- 🧹 删除短剧伪源接口：`/api/shortdrama/parse|detail|search|episode-count`、服务端 `shortdrama.server.ts`、播放页的 `shortdramaDetails` 状态与 `shortdrama_id` URL 参数全部移除；遗留的 `source=shortdrama` 卡片改走 `/play?title=…&stype=shortdrama` 聚合检索。`shortdrama` 仍是合法的收藏类型，历史收藏/播放记录不受影响；`/api/shortdrama/categories|list|recommend` 保留
+- 🧹 `catalog_members` 瘦身：删除写入后没有任何读取方的 `first_seen_at`、`raw_year` 两列（旧库启动时自动 `DROP COLUMN`）
 - 🎬 短剧卡片改为「真实源条目」：短剧数据带 `source_key`，卡片直接生成 `/play?source=…&id=…`，收藏/播放记录经 `catalog_record_map` 自动对齐目录 profile（`cluster_id`）；集数角标只由列表返回的 `vod_remarks` 推导，不再逐卡请求接口探测
 - 🎬 直播播放由 flv.js 迁移到 mpegts.js；为 iOS 17.1+ 启用 `preferManagedMediaSource`
 - ↩️ 移除 6.6.5 引入的 HLS 并发分片预取，改用 hls.js 标准顺序加载
