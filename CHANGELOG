@@ -23,11 +23,14 @@
 - 🎬 直播播放由 flv.js 迁移到 mpegts.js；为 iOS 17.1+ 启用 `preferManagedMediaSource`
 - ↩️ 移除 6.6.5 引入的 HLS 并发分片预取，改用 hls.js 标准顺序加载
 - 📦 依赖升级：hls.js 1.7.4、TanStack Query 5.105.1、@tanstack/react-virtual 3.14.25、@mui/material 9.5.0、@modelcontextprotocol/sdk 1.29.0
+- 🖼️ 图片访问提速：`/api/image-proxy` 改为按图床发送对应页面站的 `Referer`/`Origin`（豆瓣图床会把「Referer 就是图片自己域名」的请求限速到约 55 KB/s，单张 500KB 图要 9s；改成 `movie.douban.com` 后 0.07s）。番剧卡片封面优先取小图（同一张海报 `cover/l` 3.2MB → `cover/c` 13KB），详情大图不变
+- 🧱 静态资源可缓存：`logo.png`、`screenshot*.png`、`placeholder-cover.jpg`、favicon、manifest 增加 `Cache-Control`（`sw.js` 除外，避免 Service Worker 无法更新），并放行这些资源不经登录跳转
 
 ### Fixed
 
 - 🐛 换源只剩单源；播放源 api 双查询串导致无播放直链；`VideoCard` remarks 为空串时 `useQuery` 的 enabled 非布尔引发全站崩溃
 - 🔐 后台与目录接口整体 401：站长 USERNAME 的纠正改为按进程生效（Windows 登录名会遮蔽环境变量的坑），`admin-auth` 同时接受 `role=owner`
+- 🖼️ 无封面卡片引用的 `/placeholder-poster.jpg` 不存在，每次都 307 跳登录页；已改为实际存在的 `/placeholder-cover.jpg`
 - 🐢 后台卡死与全站渲染报错清零；修复保存站点配置时 CronConfig 新增字段被保存接口丢弃
 - 🌊 豆瓣/TMDB 评分缺失：候选查询在 SQL 层按品类过滤（原先 limit 被其它品类占满）、CMS 自带评分随外部 ID 一起入库、元数据阶段与全量同步解耦并可独立续跑
 - ⚙️ 全量同步遇到不可达源连续零进展时跳过，避免长跑循环永不终止；短剧搜索改为本地过滤；恢复广告过滤（URL 关键字检测 + 自定义去广告代码）；登录限流按账号与来源分别计算

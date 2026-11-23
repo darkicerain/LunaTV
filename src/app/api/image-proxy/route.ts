@@ -1,7 +1,10 @@
-import { NextResponse } from 'next/server';
-import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
-import { validateProxyTargetUrl } from '@/lib/proxy-security';
+/* eslint-disable no-console */
 import * as https from 'https';
+import { NextResponse } from 'next/server';
+
+import { resolveHotlinkHeaders } from '@/lib/hotlink-referer';
+import { validateProxyTargetUrl } from '@/lib/proxy-security';
+import { DEFAULT_USER_AGENT } from '@/lib/user-agent';
 
 export const runtime = 'nodejs';
 
@@ -59,14 +62,13 @@ export async function GET(request: Request) {
   const timeoutId = setTimeout(() => controller.abort(), 15000); // 15秒超时
 
   try {
-    // 动态设置 Referer 和 Origin（根据图片源域名）
-    const imageUrlObj = new URL(imageUrl);
-    const sourceOrigin = `${imageUrlObj.protocol}//${imageUrlObj.host}`;
+    // 动态设置 Referer 和 Origin（按图片源选择“引用页面”域名，见 resolveHotlinkHeaders）
+    const { referer, origin } = resolveHotlinkHeaders(imageUrl);
 
     // 构建请求头
     const fetchHeaders: HeadersInit = {
-      'Referer': sourceOrigin + '/',
-      'Origin': sourceOrigin,
+      'Referer': referer,
+      'Origin': origin,
       'User-Agent': DEFAULT_USER_AGENT,
       'Accept': 'image/avif,image/webp,image/jxl,image/apng,image/svg+xml,image/*,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',

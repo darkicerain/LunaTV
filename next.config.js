@@ -26,6 +26,39 @@ module.exports = (phase) => {
       ];
     },
 
+    // 缓存响应头：站点经 Cloudflare 反代回家源，家宽上行带宽有限，
+    // 只有可缓存资源才能被边缘缓存、避免每次访问都走家宽上行。
+    // Next 对 public/ 默认只给 `public, max-age=0`，这里显式延长（sw.js 保持不缓存以便更新）。
+    async headers() {
+      const immutableImages = [
+        '/logo.png',
+        '/screenshot1.png',
+        '/screenshot2.png',
+        '/screenshot3.png',
+        '/placeholder-cover.jpg',
+      ].map((source) => ({
+        source,
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=86400, stale-while-revalidate=2592000',
+          },
+        ],
+      }));
+
+      return [
+        ...immutableImages,
+        {
+          source: '/favicon.ico',
+          headers: [{ key: 'Cache-Control', value: 'public, max-age=86400' }],
+        },
+        {
+          source: '/manifest.json',
+          headers: [{ key: 'Cache-Control', value: 'public, max-age=3600' }],
+        },
+      ];
+    },
+
     // Puppeteer/Chromium 相关包不进行 bundle（用于 Vercel serverless）
     // 已移除 Puppeteer 依赖以减少包体积（78MB），如需恢复请取消注释并安装依赖
     // serverExternalPackages: ['@sparticuz/chromium', 'puppeteer-core'],

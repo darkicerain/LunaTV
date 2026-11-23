@@ -491,6 +491,13 @@ function shouldSkipAuth(pathname: string): boolean {
     '/icons/',
     '/logo.png',
     '/screenshot.png',
+    // 卡片占位图：游客会被重定向到 /login，导致每张缺封面的卡片都多一次失败请求
+    '/placeholder-cover.jpg',
+    '/screenshot1.png',
+    '/screenshot2.png',
+    '/screenshot3.png',
+    '/sw.js',
+    '/mitm.html',
     '/api/telegram/', // Telegram API 端点
     '/api/cache', // 缓存 API 端点（内部使用，无需认证）
     '/api/client-log', // 客户端日志收集端点（无需认证）

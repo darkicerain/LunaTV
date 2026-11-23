@@ -625,3 +625,50 @@ Docker（2999，91,897 档案）：
 浏览器（Playwright）实测：`/browse?q=战狼` 首屏 427ms、第二次 98ms；从搜索框输入→回车→结果卡片与四组 facet 全部渲染完成：`三体` 2.4s、`战狼` 2.3s、`长安` 0.63s，**第一次点击即出结果**，不再需要点第二次。
 
 剩余的「刚启动时首次请求 20~37s」与新索引无关：一是本次迁移后第一次 `ANALYZE`（454MB 库全库约 30s；`catalog_profiles` 8.2s、`catalog_people` 5.1s、`catalog_title_index` 4.7s）会阻塞事件循环，二是当时 10 个源的全量同步正在写入。同步停止、`ANALYZE` 完成后即回到上表量级。
+
+## 31. 全站访问速度：豆瓣图床按 Referer 限速、bangumi 封面选了原图、静态资源无缓存
+
+用户反馈：「www.hdtvsite.com 使用 CF 代理到本地 docker，有没有办法能优化访问速度」。链路是 `浏览器 → Cloudflare → Caddy(host.docker.internal:2999) → tv-core(Next.js standalone)`。
+
+### 31.1 定位：9 秒的图片不是代码慢，是请求头触发了 CDN 限速
+
+首屏 239 个请求里最慢的全是 `/api/image-proxy`（9~20s）。逐个排除（handler、middleware、`force-dynamic`、fetch 拦截器、`https.Agent`、Next 的响应写出）后，把同一段代码原样复制到 `/api/tmptest3` 仍然慢，于是改用 `curl.exe` 直接打源站 `img3.doubanio.com`，**宿主机直连也要 9.05s / 55 KB/s** —— 说明与本项目代码完全无关，剩下的只是请求头差异：
+
+| 请求头（豆瓣图床，500KB 图）        | 耗时 / 速度                       |
+| ----------------------------------- | --------------------------------- |
+| `Referer: https://img3.doubanio.com/`（图片自己的 host） | **9.04s / 55 KB/s** |
+| `Referer: https://movie.douban.com/`                     | **0.07s / 7.4 MB/s** |
+| 不带 `Referer`（只带 `Origin`）     | 返回 `cdn error 001`（14 字节）    |
+
+即：豆瓣图床**必须**带页面站的 Referer，且对「Referer 的 host 就是图片 host」这种自引用 Referer 限速到约 55 KB/s。旧的 `image-proxy` 正是把 `Referer`/`Origin` 设成图片自己的站点（`sourceOrigin`），所以每张豆瓣图都要 9 秒。`Accept`、UA 都无影响，只有 Referer 的 host 有影响。
+
+### 31.2 决策
+
+| #  | 决策 | 说明 |
+| -- | ---- | ---- |
+| I1 | 新增 `src/lib/hotlink-referer.ts` 的 `resolveHotlinkHeaders(imageUrl)`，按 host 后缀映射到「页面站」：`.doubanio.com`/`.douban.com` → `https://movie.douban.com`，`.hdslb.com`/`.bilibili.com` → `https://www.bilibili.com`；未知 host 回退到图片自己的站点根 | 只有已知图床走特例，其余保持原行为。bilibili 同理：hdslb Referer → 404，bilibili.com Referer → 200 |
+| I2 | `image-proxy/route.ts` 用 `resolveHotlinkHeaders(imageUrl)` 取代 `sourceOrigin` | 路由本身保持 `Cache-Control: public, max-age=604800` + `CDN-Cache-Control: s-maxage=604800` |
+| I3 | 卡片封面优先取 `images.common`（bangumi 的 `cover/c`）→ `medium` → `small` → `grid` → `large`，详情大图仍用 `large` | 同一部剧实测：`cover/l` = 5906×8268 / **3.2 MB**，`cover/c` = 150×210 / **13 KB**。此前卡片一律优先 `large`，一页番剧 ≈ 19 MB |
+| I4 | `public/placeholder-poster.jpg` 改为真实存在的 `placeholder-cover.jpg` | 旧路径不存在 → 307 跳 `/login`，每个无封面卡片白跑一次请求 |
+| I5 | `next.config.js` 增加 `headers()`：`logo.png`、`screenshot1-3.png`、`placeholder-cover.jpg`（`max-age=86400, stale-while-revalidate=2592000`）、`favicon.ico`、`manifest.json` | `sw.js` 故意不加，否则 Service Worker 无法更新 |
+| I6 | `shouldSkipAuth` 放行 `/placeholder-cover.jpg`、`screenshot1-3.png`、`sw.js`、`mitm.html` | 游客访问静态资源不再被 307 到 `/login`（实测 307 → 200） |
+
+### 31.3 验证
+
+`pnpm build` 通过；`jest` 13 suites / 107 tests 全绿（新增 `src/lib/__tests__/hotlink-referer.test.ts` 5 个用例：豆瓣、bangumi/hdslb、未知 host 回退、非法 URL）。Docker 重新部署后：
+
+| 指标（Playwright 实测首页）      | 修复前   | 修复后      |
+| -------------------------------- | -------- | ----------- |
+| `window.load`                    | 10325ms  | **2635ms**  |
+| `DOMContentLoaded`               | 2970ms   | **1528ms**  |
+| 首页总传输量                     | 3.27 MB  | **1.56 MB** |
+| 单张 `/api/image-proxy`（豆瓣） | 9.3s     | **0.25s**   |
+| 番剧页 59 张封面                 | 3.2 MB/张 | **422 KB 合计** |
+
+### 31.4 剩余瓶颈：家庭出口上行 ≈ 218 KB/s，唯一的杠杆是 CF 边缘缓存
+
+代码修完后实测：`POST 2MB → https://www.hdtvsite.com/api/client-log` 需 **9.19s**（同一请求走局域网直连 0.25s），下载方向经 CF ≈ 670 KB/s，单请求 TTFB（源站→CF）1.0~1.6s。也就是说 CF 那一段**没有命中任何缓存**：`/_next/static/*` 已带 `Cache-Control: public, max-age=31536000, immutable`，连续 6 次请求仍然全部 `cf-cache-status: DYNAMIC`、无 `age:`；响应里没有 `Set-Cookie`，Caddy 只是裸 `reverse_proxy` 不改头 —— 所以这是 Cloudflare 侧的配置问题（该 zone 在 Free 套餐）。
+
+建议在 Cloudflare 控制台加 **Cache Rules**（或 Cache Rule → Eligible for cache / Cache Everything）覆盖：`/_next/static/*`、`/api/image-proxy*`、`/api/video-proxy*`、`/logo.png`、`/screenshot*.png`、`/placeholder-cover.jpg`。HTML 与目录 API JSON 保持动态不缓存。现有 `CF_API_TOKEN` 只有 Zone:Read + DNS:Edit，`/settings/*` 全部 403、`/cache/rules` 404，无法用 API 代为确认或修改，需手动在控制台操作。
+
+补充：短剧封面图床（`pic.okzyw.xyz`、`p.lzp261118.com`）本身首字节就慢，属于上游问题；面向国内访客还可以把豆瓣/番剧图片改走 `cmliussss-cdn-tencent` 镜像（见 `docs/deployment/CONFIGURATION.md`）。

@@ -1414,7 +1414,7 @@ function HomeClient({ initialConfig }: {
                             source_name='即将上映'
                             from='douban'
                             title={release.title}
-                            poster={release.cover || '/placeholder-poster.jpg'}
+                            poster={release.cover || '/placeholder-cover.jpg'}
                             year={release.releaseDate.split('-')[0]}
                             type={release.type}
                             remarks={remarksText}
@@ -1547,12 +1547,12 @@ function HomeClient({ initialConfig }: {
                             source_name='Bangumi'
                             title={anime.name_cn || anime.name}
                             poster={
-                              anime.images?.large ||
                               anime.images?.common ||
                               anime.images?.medium ||
                               anime.images?.small ||
                               anime.images?.grid ||
-                              '/placeholder-poster.jpg'
+                              anime.images?.large ||
+                              '/placeholder-cover.jpg'
                             }
                             douban_id={anime.id}
                             rate={anime.rating?.score?.toFixed(1) || ''}

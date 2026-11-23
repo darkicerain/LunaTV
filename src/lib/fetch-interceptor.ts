@@ -79,10 +79,9 @@ export function initFetchInterceptor() {
 
       // 只记录外部请求的流量
       if (shouldRecordTraffic) {
-        // 克隆响应以读取内容
-        const clonedResponse = response.clone();
-        const responseText = await clonedResponse.text();
-        const responseSize = Buffer.byteLength(responseText, 'utf8');
+        // 用 content-length 计算响应大小：clone().text() 会把整个正文再缓冲一遍，
+        // 并对二进制（图片/视频）做一次 UTF-8 解码，实测 500KB 图片要多花 ~9s
+        const responseSize = Number(response.headers.get('content-length')) || 0;
 
         // 记录外部流量
         recordExternalTraffic({

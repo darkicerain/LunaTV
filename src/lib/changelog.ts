@@ -37,6 +37,9 @@ export const changelog: ChangelogEntry[] = [
       '🎬 直播播放由 flv.js 迁移到 mpegts.js；为 iOS 17.1+ 启用 `preferManagedMediaSource`',
       '↩️ 移除 6.6.5 引入的 HLS 并发分片预取，改用 hls.js 标准顺序加载',
       '📦 依赖升级：hls.js 1.7.4、TanStack Query 5.105.1、@tanstack/react-virtual 3.14.25、@mui/material 9.5.0、@modelcontextprotocol/sdk 1.29.0',
+      '🖼️ 图片访问提速：`/api/image-proxy` 改为按图床发送对应「页面站」的 `Referer`/`Origin`。豆瓣图床会把「Referer 的域名就是图片自己的域名」的请求限速到约 55 KB/s（500KB 图实测 9.04s），换成 `movie.douban.com` 后是 0.07s / 7.4 MB/s；不带 Referer 则返回 `cdn error 001`。bilibili 图床同理（hdslb Referer 会 404）。实测首页 `window.load` 10.3s → 2.6s、传输量 3.27MB → 1.56MB',
+      '🧱 番剧卡片封面优先取小图（`images.common` → medium → small → grid → large），详情大图仍用原图：同一张海报 `cover/l` 是 5906×8268 / 3.2MB，`cover/c` 是 150×210 / 13KB，此前一页番剧要传约 19MB',
+      '🧱 静态资源可缓存：`logo.png`、`screenshot*.png`、`placeholder-cover.jpg`、favicon、manifest 增加 `Cache-Control`（`sw.js` 有意排除，避免 Service Worker 无法更新），并让游客访问这些资源不再被 307 跳到登录页',
     ],
     fixed: [
       '🐛 换源只剩单源；播放源 api 双查询串导致无播放直链；`VideoCard` remarks 为空串时 `useQuery` 的 enabled 非布尔引发全站崩溃',
@@ -49,6 +52,7 @@ export const changelog: ChangelogEntry[] = [
       '🐌 全量同步逐条写入越来越慢：`catalog_profiles` 缺少查询计划统计（`sqlite_stat1`）时，判重候选查询会被优化器选成按 `state` 全表扫描，成本随档案数线性增长（79k 档案 96ms/条 → 20k 档案 26ms/条）。现启动时缺统计则自动执行一次 `ANALYZE`，同一查询降到 0.4ms（240 倍）；另外 WAL 下改用 `synchronous = NORMAL`、`busy_timeout = 5000`，并把同步的整页写入包进单个事务提交，按页 fsync 取代逐条 fsync',
       '🐌 站点搜索要等 10s 以上、且要点第二次才出结果：`/api/catalog/facets` 的四组 `GROUP BY` 没有任何可用索引（91k 档案时单个聚合 9~10s、整条请求 34~56s），检索的关键词条件是中缀通配 `LIKE` 与跨列大 OR（3.5~5.5s 全表扫描）；而 `node:sqlite` 的查询是同步独占事件循环的，慢的 facet 请求会把并发的 search 请求一起堵住。现补 9 个覆盖索引（标题/归一标题/人物名/别名/主键值 + 分类/年份/地区/语言的 facet 索引），关键词解析统一为「先等值与前缀、不足一页才做中缀兜底」并由 search 与 facets 共享 15s 缓存，候选查询不再带 `state` 条件（带上会让优化器改走全表扫描）。实测 facet 34~56s → 25~80ms，检索冷启动 10~36s → 1.8~2.4s（热 25~50ms），浏览器第一次点击即出结果',
       '🔧 索引迁移改为按 `search_index_version` 版本号驱动，只有全部 DDL 成功才写版本戳：启动时若被同步任务的写锁打断（`SQLITE_BUSY`），下次启动会自动补齐缺失索引；新索引建成后置 `needs_analyze` 标记，由启动流程重跑一次 `ANALYZE`，否则优化器不会选用新索引',
+      '🃏 无封面卡片引用的 `/placeholder-poster.jpg` 在 `public/` 里并不存在，每次请求都被 307 重定向到登录页；已改为实际存在的 `/placeholder-cover.jpg`',
     ],
   },
   {
