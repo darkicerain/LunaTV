@@ -41,6 +41,7 @@ export const changelog: ChangelogEntry[] = [
       '🎬 短剧卡片改为「真实源条目」：短剧数据带 `source_key`，卡片直接生成 `/play?source=…&id=…`，收藏/播放记录经 `catalog_record_map` 自动对齐目录 profile（`cluster_id`）；集数角标只由列表返回的 `vod_remarks` 推导，不再逐卡请求接口探测',
       '🎬 直播播放由 flv.js 迁移到 mpegts.js；为 iOS 17.1+ 启用 `preferManagedMediaSource`',
       '↩️ 移除 6.6.5 引入的 HLS 并发分片预取，改用 hls.js 标准顺序加载',
+      '📦 镜像瘦身：`Dockerfile.prebuilt` 不再在容器里重装 `node_modules`，直接用 `next build` standalone 自带的 nft 追踪产物（只有 `next`/`react`/`react-dom` 及其运行时依赖约 19MB，业务依赖已打包进 `.next/server`），并删除 standalone 顺带复制进来的文档与构建/测试配置。Windows 上编译时那些软链是宿主机绝对路径，复制进 Linux 镜像会断链，新增 `scripts/dockerize-standalone-links.js` 在构建期把它们重写为指向 `.pnpm` 实体目录的相对软链。镜像从约 1.03GB 降到约 367MB',
       '📦 依赖升级：hls.js 1.7.4、TanStack Query 5.105.1、@tanstack/react-virtual 3.14.25、@mui/material 9.5.0、@modelcontextprotocol/sdk 1.29.0',
       '🖼️ 图片访问提速：`/api/image-proxy` 改为按图床发送对应页面站的 `Referer`/`Origin`（豆瓣图床会把「Referer 就是图片自己域名」的请求限速到约 55 KB/s，单张 500KB 图要 9s；改成 `movie.douban.com` 后 0.07s）。番剧卡片封面优先取小图（同一张海报 `cover/l` 3.2MB → `cover/c` 13KB），详情大图不变',
       '🧱 静态资源可缓存：`logo.png`、`screenshot*.png`、`placeholder-cover.jpg`、favicon、manifest 增加 `Cache-Control`（`sw.js` 除外，避免 Service Worker 无法更新），并放行这些资源不经登录跳转',

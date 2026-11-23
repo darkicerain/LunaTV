@@ -5,14 +5,21 @@
 # 依赖与本地构建缓存
 node_modules
 .next/*
-# 例外：Dockerfile.prebuilt 需要宿主机已编译好的应用产物
+# 例外：Dockerfile.prebuilt 需要宿主机已编译好的应用产物（含 standalone 自带的 node_modules）
 !.next/standalone
 !.next/static
-# standalone 产物里带的是宿主机（win32）node_modules 与本地数据，不进镜像：
-# 依赖改由 Dockerfile.prebuilt 的 deps 阶段按 linux 平台安装
-.next/standalone/node_modules
+# standalone 会把项目根目录的文件一并复制进来：本地数据与文档不进镜像；
+# 其余零散的构建/测试/CI 配置由 Dockerfile.prebuilt 的 prep 阶段显式删除，
+# 这里不用 *.config.js 之类的通配，以免误删 next.config.js。
 .next/standalone/data
 .next/standalone/video-cache
+.next/standalone/docs
+.next/standalone/*.md
+.next/standalone/.*.md
+.next/standalone/Dockerfile*
+# win32 的 sharp 原生二进制（next.config.js 设了 images.unoptimized，运行时不加载 sharp）
+.next/standalone/node_modules/.pnpm/@img+sharp-win32*
+.next/standalone/node_modules/.pnpm/sharp@*
 .pnpm-store
 .turbo
 coverage

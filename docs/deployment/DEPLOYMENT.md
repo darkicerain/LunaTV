@@ -37,11 +37,13 @@
 | 方式 | 命令 | 说明 |
 | --- | --- | --- |
 | 容器内构建（默认，推荐） | `docker build -t lunatv .` | 使用 `Dockerfile`：依赖与 `next build` 都在容器内完成，产物与宿主机平台无关，可交叉构建 `linux/amd64` / `linux/arm64`。CI 用它 |
-| 本地编译 + 容器只运行 | `pnpm build && pnpm docker:prebuilt` | 使用 `Dockerfile.prebuilt`：复用宿主机 `next build` 的 `.next/standalone` 产物，跳过容器内编译（最慢的一步）。依赖仍在容器内安装（`node_modules` 与平台绑定，Windows 上的 win32 原生包在 Linux 镜像里无法加载），且依赖层有缓存 |
+| 本地编译 + 容器只运行 | `pnpm build && pnpm docker:prebuilt` | 使用 `Dockerfile.prebuilt`：复用宿主机 `next build` 的 `.next/standalone` 产物，跳过容器内编译（最慢的一步），也**不再在容器里重装 `node_modules`** —— 直接用 standalone 自带的 nft 追踪产物（只有 `next`/`react`/`react-dom` 及其运行时依赖，约 19MB，业务依赖已打包进 `.next/server`），与容器内构建方式的 runner 阶段完全一致。镜像约 367MB（旧写法要先装生产依赖，约 1.03GB） |
 
 `Dockerfile.prebuilt` 的注意事项：
 
 - 产物与宿主机 CPU 架构绑定：Windows x64 上编译的产物只能用于 `linux/amd64` 镜像；需要 arm64 时在 arm64 机器上编译，或用默认 `Dockerfile`
+- standalone 里的 `node_modules` 软链由 `scripts/dockerize-standalone-links.js` 在镜像构建期重写：pnpm 用软链组织依赖，Windows 上编译时软链目标是宿主机绝对路径，直接复制进 Linux 镜像会断链（`Cannot find module 'next'`），该脚本把它们重写成指向 `.pnpm` 实体目录的相对软链
+- `next.config.js` 设了 `images.unoptimized`，运行时不加载 sharp，因此镜像里的 win32 sharp 二进制已被排除；若将来启用图片优化，需要在镜像里补 linux 版 sharp
 - 不要把宿主机的 `data/` 直接挂载进容器共用同一份 SQLite：跨系统共享 WAL 文件会报 `disk I/O error`，请改用命名卷（`-v luna-data:/app/data`）或在容器内单独挂载空目录
 - 宿主机 `.env` 里的 `METADATA_DB_PATH` / `CATALOG_DB_PATH` 是 Windows 路径，容器内要覆盖为 `/app/data/...`；KV 地址用 `redis://host.docker.internal:6666` 配合 `--add-host=host.docker.internal:host-gateway`
 

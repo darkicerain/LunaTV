@@ -8,23 +8,37 @@
 #
 # 与 Dockerfile 的分工：
 #   - Dockerfile：容器内装依赖 + 容器内编译，产物与宿主机平台无关；CI 用它交叉构建 amd64/arm64。
-#   - Dockerfile.prebuilt：复用宿主机 next build 的 .next/standalone 产物，跳过容器内编译。
-#     依赖仍在容器内安装（node_modules 与平台绑定：Windows 上是 win32 的 sharp 等原生包，
-#     放进 Linux 镜像无法加载），但依赖层有缓存，只有 package.json / pnpm-lock.yaml 变化才重装。
+#   - Dockerfile.prebuilt：直接复用宿主机 next build 的 .next/standalone 产物，跳过容器内编译，
+#     也**不在容器里重装依赖**。standalone 内的 node_modules 是 Next 的 nft 追踪结果
+#     （只有 next / react / react-dom 及其运行时依赖，约 15MB；业务依赖已被打包进 .next/server），
+#     和 Dockerfile 的 runner 阶段用的是同一套产物，功能等价。镜像因此从约 1.03GB 降到约 367MB
+#     （node:22-alpine 基础镜像本身约 239MB，应用产物层约 87MB）。
 #
-# 注意：应用产物与宿主机 CPU 架构绑定（Windows x64 上编译的产物只适用于 linux/amd64 镜像）。
+# 平台注意：standalone 产物与宿主机 CPU 架构绑定（Windows x64 上编译的产物只适用于 linux/amd64 镜像）。
+# 其中唯一与平台相关的包是 sharp 的原生二进制（宿主机上解析成 @img/sharp-win32-x64）：
+# next.config.js 里 `images.unoptimized = true`，运行时不会加载 sharp，故 .dockerignore 排掉该目录。
+# 若将来启用图片优化，需要在镜像里补 linux 版 sharp（apk add vips 或安装 sharp）。
 # 需要 arm64 时在 arm64 机器上编译，或改用 Dockerfile。
 
-# ---- 第 1 阶段：安装生产依赖（缓存层，仅依赖清单变化时重装） ----
-FROM node:22-alpine AS deps
-RUN corepack enable && corepack prepare pnpm@latest --activate
+# ---- 第 1 阶段：修复 standalone 里的 node_modules 软链 ----
+# pnpm 用软链组织依赖，Next 的 nft 追踪会把软链原样放进 standalone/node_modules。
+# Linux 上构建时那些软链是仓库内的相对链接，镜像里能直接用；但在 Windows 上编译时
+# 软链目标是宿主机绝对路径（E:/work/code/LunaTV/node_modules/...），复制进镜像就是断链，
+# 启动即 Cannot find module 'next'。这里在镜像内把它们重写成指向 .pnpm 实体目录的相对软链
+# （保持 pnpm 的目录层级，不能摊平：node 解析软链后从真实路径向上查找同级依赖）。
+FROM node:22-alpine AS prep
 WORKDIR /app
-COPY package.json pnpm-lock.yaml ./
-# 只装生产依赖：原生包（如 sharp）按 linux 平台取对应的预编译二进制。
-# --ignore-scripts 是必需的：根 package.json 的 prepare 钩子是 `husky install`，
-# husky 属于开发依赖，--prod 安装下不存在，会让安装直接失败（ELIFECYCLE）。
-# 生产依赖里没有需要编译的原生模块，跳过生命周期脚本不影响运行时。
-RUN pnpm install --prod --frozen-lockfile --ignore-scripts
+COPY scripts/dockerize-standalone-links.js ./scripts/dockerize-standalone-links.js
+COPY .next/standalone ./
+# 第二个参数是 standalone 在镜像里的位置（standalone 内容本身就是 /app）。
+# 后面删掉 standalone 顺带复制进来的非运行文件；next.config.js 会被运行时读取，保留。
+RUN node scripts/dockerize-standalone-links.js /app && \
+    rm -rf /app/docs /app/data /app/video-cache /app/*.md /app/.*.md \
+      /app/tsconfig.json /app/tsconfig.tsbuildinfo /app/pnpm-lock.yaml \
+      /app/eslint.config.mjs /app/jest.config.js /app/jest.setup.js \
+      /app/tailwind.config.mjs /app/postcss.config.js /app/commitlint.config.js \
+      /app/edgeone.json /app/render.yaml /app/vercel.json /app/Dockerfile* \
+      /app/task.txt /app/.env /app/.env*
 
 # ---- 第 2 阶段：运行时镜像 ----
 FROM node:22-alpine AS runner
@@ -47,10 +61,9 @@ ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
 ENV DOCKER_BUILD=true
 
-# 依赖来自 deps 阶段（linux 平台，pnpm 软链布局自洽）
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules ./node_modules
-# 应用产物直接取宿主机编译结果（.dockerignore 已排除其中的 node_modules / data / .env）
-COPY --chown=nextjs:nodejs .next/standalone ./
+# 应用产物 + 实体化后的 standalone 运行时依赖（来自 prep 阶段）
+# （.dockerignore 已排除其中的 data / video-cache / .env 与 win32 的 sharp 原生二进制）
+COPY --from=prep --chown=nextjs:nodejs /app ./
 # 静态资源与前端公共资源
 COPY --chown=nextjs:nodejs .next/static ./.next/static
 COPY --chown=nextjs:nodejs public ./public
