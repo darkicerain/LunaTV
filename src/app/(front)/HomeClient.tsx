@@ -1630,7 +1630,7 @@ function HomeClient({ initialConfig }: {
                     : // 显示真实数据
                     hotShortDramas.map((drama, index) => (
                       <ShortDramaCard
-                        key={index}
+                        key={`${drama.source_key ?? 'sd'}-${drama.id}-${index}`}
                         drama={drama}
                         className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
                       />

@@ -28,6 +28,7 @@ async function searchFromSource(
   query: string,
   page: number,
   size: number,
+  sourceKey: string,
 ) {
   const url = `${api}?ac=detail&wd=${encodeURIComponent(query)}&pg=${page}`;
   const response = await fetch(url, {
@@ -40,7 +41,7 @@ async function searchFromSource(
   const items = (data.list || [])
     .filter((item: any) => typeIds.has(Number(item.type_id)))
     .slice(0, size)
-    .map(mapWireItem);
+    .map((item: any) => mapWireItem(item, sourceKey));
 
   return {
     list: items,
@@ -96,7 +97,7 @@ export async function GET(request: NextRequest) {
     const sources = await getShortBindingsBySource();
     const results = await Promise.allSettled(
       sources.map((s) =>
-        searchFromSource(s.api, s.typeIds, query, pageNum, pageSize),
+        searchFromSource(s.api, s.typeIds, query, pageNum, pageSize, s.key),
       ),
     );
 

@@ -139,20 +139,25 @@ export interface ShortDramaWireItem {
   author: string;
   backdrop: string;
   vote_average: number;
+  /** 提供该条目的视频源 key（卡片据此走 /api/detail、真实源收藏，播放记录才能关联本地目录 ID） */
+  source_key?: string;
 }
 
-export function mapWireItem(item: {
-  vod_id?: unknown;
-  vod_name?: unknown;
-  vod_pic?: unknown;
-  vod_time?: unknown;
-  vod_score?: unknown;
-  vod_remarks?: unknown;
-  vod_content?: unknown;
-  vod_blurb?: unknown;
-  vod_actor?: unknown;
-  vod_pic_slide?: unknown;
-}): ShortDramaWireItem {
+export function mapWireItem(
+  item: {
+    vod_id?: unknown;
+    vod_name?: unknown;
+    vod_pic?: unknown;
+    vod_time?: unknown;
+    vod_score?: unknown;
+    vod_remarks?: unknown;
+    vod_content?: unknown;
+    vod_blurb?: unknown;
+    vod_actor?: unknown;
+    vod_pic_slide?: unknown;
+  },
+  sourceKey?: string
+): ShortDramaWireItem {
   const remarks = `${item.vod_remarks ?? ''}`.replace(/[^\d]/g, '');
   return {
     id: Number(item.vod_id) || 0,
@@ -165,5 +170,6 @@ export function mapWireItem(item: {
     author: `${item.vod_actor ?? ''}`,
     backdrop: `${item.vod_pic_slide ?? item.vod_pic ?? ''}`,
     vote_average: parseFloat(`${item.vod_score ?? 0}`) || 0,
+    source_key: sourceKey,
   };
 }

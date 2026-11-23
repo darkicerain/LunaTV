@@ -52,6 +52,7 @@
 - **语言/地区归一化**：普通话 / 国语 / 汉语普通话、大陆 / 中国大陆 等同义值自动归并，提供一次性存量迁移
 - **本地检索取代逐源搜索**：`/api/catalog/search` 以 profile 为主列（一个档案只出一条结果），关键词同时匹配标题、演员/导演（`catalog_people`）、标签（`catalog_tags`）；`/browse` 的「影视资源」Tab 支持分类/年份/地区/语言点击筛选，空条件按热度浏览全库；换源与取播放直链直接读本地索引，不再逐个请求远端 CMS
 - **品类配置化与成人频道**：kind（movie/tv/anime/short/doc/adult）可配置，视频源分类映射支持编辑与有效性检测；新增 `/adult` 频道页与首页「成人热门」模块
+- **播放记录 / 收藏 / 短剧统一以档案 ID 为准**：短剧卡片就是「带 `source_key` 的真实源条目」，走普通 CMS 播放路径；收藏与播放记录写入时经 `catalog_record_map` 关联到目录档案（`cluster_id`），不再有独立的短剧伪源
 - **后台管理**：独立后台布局（前台组件不再挂载于 `/admin`），「视频目录」页可查看档案、判重证据、待确认队列、分类映射与同步控制；`admin_config` 采用 key/value 多行结构
 - **可观测与可调**：同步、判重、元数据同步、定时任务均可在后台开关与配置 Cron；目录库可独立配置（`CATALOG_DB_*` / `CATALOG_CACHE_*`），未配置时整体优雅降级回旧行为
 - 设计文档见 [CATALOG_DESIGN.md](CATALOG_DESIGN.md)，逐条决策与踩坑记录见 [CATALOG_DECISIONS.md](CATALOG_DECISIONS.md)

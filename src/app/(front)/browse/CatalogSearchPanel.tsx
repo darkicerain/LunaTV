@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 import type { SearchResult } from '@/lib/types';
 
@@ -61,12 +62,26 @@ export default function CatalogSearchPanel({
   /** 品类（来自 URL ?kind=） */
   kind: string;
 }) {
-  // 点击筛选（§19）：分类/年份/地区/语言
-  const [year, setYear] = useState('');
-  const [typeName, setTypeName] = useState('');
-  const [region, setRegion] = useState('');
-  const [language, setLanguage] = useState('');
+  // 点击筛选（§19）：分类/年份/地区/语言放在 URL 上，
+  // 这样切换品类、翻页、刷新都不会丢掉已选条件。
+  const router = useRouter();
+  const pathname = usePathname();
+  const sp = useSearchParams();
+  const year = sp.get('year') ?? '';
+  const typeName = sp.get('type_name') ?? '';
+  const region = sp.get('region') ?? '';
+  const language = sp.get('language') ?? '';
   const [facets, setFacets] = useState<FacetGroup | null>(null);
+
+  const setFacet = useCallback(
+    (key: 'year' | 'type_name' | 'region' | 'language', value: string) => {
+      const next = new URLSearchParams(sp.toString());
+      if (value) next.set(key, value);
+      else next.delete(key);
+      router.replace(`${pathname}?${next.toString()}`);
+    },
+    [pathname, router, sp]
+  );
 
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -81,17 +96,17 @@ export default function CatalogSearchPanel({
 
   const buildUrl = useCallback(
     (off: number) => {
-      const sp = new URLSearchParams();
-      if (kind) sp.set('kind', kind);
-      if (query.trim()) sp.set('q', query.trim());
-      if (year) sp.set('year', year);
-      if (typeName) sp.set('type_name', typeName);
-      if (region) sp.set('region', region);
-      if (language) sp.set('language', language);
-      sp.set('mode', 'catalog');
-      sp.set('limit', String(pageSize));
-      sp.set('offset', String(off));
-      return `/api/catalog/search?${sp.toString()}`;
+      const params = new URLSearchParams();
+      if (kind) params.set('kind', kind);
+      if (query.trim()) params.set('q', query.trim());
+      if (year) params.set('year', year);
+      if (typeName) params.set('type_name', typeName);
+      if (region) params.set('region', region);
+      if (language) params.set('language', language);
+      params.set('mode', 'catalog');
+      params.set('limit', String(pageSize));
+      params.set('offset', String(off));
+      return `/api/catalog/search?${params.toString()}`;
     },
     [kind, query, year, typeName, region, language]
   );
@@ -128,10 +143,10 @@ export default function CatalogSearchPanel({
   useEffect(() => {
     const t = setTimeout(async () => {
       try {
-        const sp = new URLSearchParams();
-        if (kind) sp.set('kind', kind);
-        if (query.trim()) sp.set('q', query.trim());
-        const res = await fetch(`/api/catalog/facets?${sp.toString()}`);
+        const params = new URLSearchParams();
+        if (kind) params.set('kind', kind);
+        if (query.trim()) params.set('q', query.trim());
+        const res = await fetch(`/api/catalog/facets?${params.toString()}`);
         const data = await res.json();
         setFacets(data.facets ?? null);
       } catch {
@@ -155,24 +170,24 @@ export default function CatalogSearchPanel({
 
   const activeChips: Array<{ label: string; onClear: () => void }> = [];
   if (year)
-    activeChips.push({ label: `年份: ${year}`, onClear: () => setYear('') });
+    activeChips.push({ label: `年份: ${year}`, onClear: () => setFacet('year', '') });
   if (typeName)
-    activeChips.push({ label: `分类: ${typeName}`, onClear: () => setTypeName('') });
+    activeChips.push({ label: `分类: ${typeName}`, onClear: () => setFacet('type_name', '') });
   if (region)
-    activeChips.push({ label: `地区: ${region}`, onClear: () => setRegion('') });
+    activeChips.push({ label: `地区: ${region}`, onClear: () => setFacet('region', '') });
   if (language)
-    activeChips.push({ label: `语言: ${language}`, onClear: () => setLanguage('') });
+    activeChips.push({ label: `语言: ${language}`, onClear: () => setFacet('language', '') });
 
   // 点击筛选行（§19）：当前品类/关键词上下文下的分类、年份、地区、语言
   const facetRows: Array<{ title: string; items: SuggestItem[]; value: string; onPick: (v: string) => void }> = [];
   if (facets?.typeNames?.length)
-    facetRows.push({ title: '分类', items: facets.typeNames, value: typeName, onPick: setTypeName });
+    facetRows.push({ title: '分类', items: facets.typeNames, value: typeName, onPick: (v) => setFacet('type_name', v) });
   if (facets?.years?.length)
-    facetRows.push({ title: '年份', items: facets.years, value: year, onPick: setYear });
+    facetRows.push({ title: '年份', items: facets.years, value: year, onPick: (v) => setFacet('year', v) });
   if (facets?.regions?.length)
-    facetRows.push({ title: '地区', items: facets.regions, value: region, onPick: setRegion });
+    facetRows.push({ title: '地区', items: facets.regions, value: region, onPick: (v) => setFacet('region', v) });
   if (facets?.languages?.length)
-    facetRows.push({ title: '语言', items: facets.languages, value: language, onPick: setLanguage });
+    facetRows.push({ title: '语言', items: facets.languages, value: language, onPick: (v) => setFacet('language', v) });
 
   return (
     <div className="py-4">
@@ -182,11 +197,12 @@ export default function CatalogSearchPanel({
           <a
             key={k.value}
             href={(() => {
-              const sp = new URLSearchParams();
-              if (k.value) sp.set('kind', k.value);
-              if (query.trim()) sp.set('q', query.trim());
-              sp.set('type', 'catalog');
-              return `/browse?${sp.toString()}`;
+              // 切换品类时保留关键词与已选筛选条件（只替换 kind）
+              const next = new URLSearchParams(sp.toString());
+              if (k.value) next.set('kind', k.value);
+              else next.delete('kind');
+              next.set('type', 'catalog');
+              return `/browse?${next.toString()}`;
             })()}
             className={`px-3 py-1.5 rounded-full text-sm transition-colors ${
               kind === k.value

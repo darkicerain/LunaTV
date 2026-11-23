@@ -105,7 +105,9 @@ async function fetchBindingPage(
   const data = await fetchJson(
     `${binding.api}?ac=detail&t=${binding.typeId}&pg=${page}`,
   );
-  const items = (data.list || []).map(mapWireItem);
+  const items = (data.list || []).map((raw: any) =>
+    mapWireItem(raw, binding.key),
+  );
   return {
     key: binding.key,
     name: binding.name,

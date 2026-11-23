@@ -3,7 +3,7 @@
 
 import { ChevronUp, Search, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Select from 'react-select';
 import { useQuery, useInfiniteQuery, infiniteQueryOptions } from '@tanstack/react-query';
 
@@ -433,10 +433,23 @@ function SearchPageClient() {
     }
   };
 
+  // 构造 /browse 的跳转 URL：保留当前品类与筛选条件，只替换关键词
+  // （否则选了分类/品类后一搜索就被冲掉）
+  const buildBrowseUrl = useCallback(
+    (q: string) => {
+      const params = new URLSearchParams(searchParams?.toString() ?? '');
+      if (q) params.set('q', q);
+      else params.delete('q');
+      return `/browse?${params.toString()}`;
+    },
+    [searchParams]
+  );
+
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = searchQuery.trim().replace(/\s+/g, ' ');
-    if (!trimmed) return;
+    // 影视资源（本地目录）允许空关键词浏览全库，其它 Tab 仍需关键词
+    if (!trimmed && searchType !== 'catalog') return;
 
     // 回显搜索框
     setSearchQuery(trimmed);
@@ -445,7 +458,7 @@ function SearchPageClient() {
 
     if (searchType === 'netdisk') {
       // 网盘搜索 - 也更新URL保持一致性
-      router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
+      router.push(buildBrowseUrl(trimmed));
       if (netdiskResourceType === 'netdisk') {
         handleNetDiskSearch(trimmed);
       } else {
@@ -455,18 +468,18 @@ function SearchPageClient() {
     } else if (searchType === 'youtube') {
       // YouTube搜索 - 只在搜索模式下执行
       if (youtubeMode === 'search') {
-        router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
+        router.push(buildBrowseUrl(trimmed));
         handleYouTubeSearch(trimmed);
       }
     } else if (searchType === 'bilibili') {
       // Bilibili搜索 - 只在搜索模式下执行
       if (bilibiliMode === 'search') {
-        router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
+        router.push(buildBrowseUrl(trimmed));
         handleBilibiliSearch(trimmed);
       }
     } else {
       // 影视资源（本地目录）：面板由 URL query 驱动
-      router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
+      router.push(buildBrowseUrl(trimmed));
     }
   };
 
@@ -477,7 +490,7 @@ function SearchPageClient() {
     // 自动执行搜索
     setShowResults(true);
 
-    router.push(`/browse?q=${encodeURIComponent(suggestion)}`);
+    router.push(buildBrowseUrl(suggestion));
     // 其余由 searchParams 变化的 effect 处理
   };
 
@@ -502,9 +515,9 @@ function SearchPageClient() {
         <div className='mb-8'>
           {/* 搜索类型选项卡 - 移动优先响应式设计 */}
           <div className='max-w-3xl mx-auto mb-6 px-3 sm:px-0'>
-            {/* 移动端：可滚动横向布局；桌面端：居中排列 */}
+            {/* 移动端：可滚动横向布局；桌面端：等宽四列，边框贴合内容 */}
             <div className='overflow-x-auto scrollbar-hide -mx-3 px-3 sm:mx-0 sm:px-0'>
-              <div className='inline-flex sm:flex items-center justify-start sm:justify-center min-w-full sm:min-w-0 bg-gradient-to-r from-gray-100 via-white to-gray-100 dark:from-gray-800/95 dark:via-gray-750/95 dark:to-gray-800/95 rounded-2xl p-2 gap-2 sm:gap-2.5 shadow-xl border-2 border-gray-200/70 dark:border-gray-600/70 backdrop-blur-md'>
+              <div className='grid grid-cols-4 w-fit min-w-[420px] mx-auto items-center gap-1.5 sm:gap-2.5 bg-gradient-to-r from-gray-100 via-white to-gray-100 dark:from-gray-800/95 dark:via-gray-750/95 dark:to-gray-800/95 rounded-2xl p-2 shadow-xl border-2 border-gray-200/70 dark:border-gray-600/70 backdrop-blur-md'>
                 <button
                   type='button'
                   onClick={() => {
@@ -517,13 +530,13 @@ function SearchPageClient() {
                     setYoutubeError(null);
                     const currentQuery = searchQuery.trim() || searchParams?.get('q');
                     if (currentQuery && showResults) {
-                      router.push(`/browse?q=${encodeURIComponent(currentQuery)}`);
+                      router.push(buildBrowseUrl(currentQuery));
                     }
                   }}
-                  className={`flex-shrink-0 px-4 sm:px-6 py-3 text-sm sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap min-w-[110px] sm:min-w-0 ${
+                  className={`px-2 sm:px-4 py-3 text-xs sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap ${
                     searchType === 'catalog'
-                      ? 'bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-600 text-white shadow-lg shadow-teal-500/50 scale-105 ring-2 ring-teal-400/60 dark:ring-teal-500/80'
-                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:scale-105 hover:shadow-lg active:scale-100'
+                      ? 'bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-600 text-white shadow-lg shadow-teal-500/50 ring-2 ring-teal-400/60 dark:ring-teal-500/80'
+                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:shadow-lg'
                   }`}
                 >
                   🎬 影视资源
@@ -543,10 +556,10 @@ function SearchPageClient() {
                       handleNetDiskSearch(currentQuery);
                     }
                   }}
-                  className={`flex-shrink-0 px-4 sm:px-6 py-3 text-sm sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap min-w-[110px] sm:min-w-0 ${
+                  className={`px-2 sm:px-4 py-3 text-xs sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap ${
                     searchType === 'netdisk'
-                      ? 'bg-gradient-to-br from-blue-400 via-blue-500 to-indigo-600 text-white shadow-lg shadow-blue-500/50 scale-105 ring-2 ring-blue-400/60 dark:ring-blue-500/80'
-                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:scale-105 hover:shadow-lg active:scale-100'
+                      ? 'bg-gradient-to-br from-blue-400 via-blue-500 to-indigo-600 text-white shadow-lg shadow-blue-500/50 ring-2 ring-blue-400/60 dark:ring-blue-500/80'
+                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:shadow-lg'
                   }`}
                 >
                   💾 网盘资源
@@ -578,10 +591,10 @@ function SearchPageClient() {
                       }
                     }
                   }}
-                  className={`flex-shrink-0 px-4 sm:px-6 py-3 text-sm sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap min-w-[110px] sm:min-w-0 ${
+                  className={`px-2 sm:px-4 py-3 text-xs sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap ${
                     searchType === 'youtube'
-                      ? 'bg-gradient-to-br from-red-400 via-red-500 to-rose-600 text-white shadow-lg shadow-red-500/50 scale-105 ring-2 ring-red-400/60 dark:ring-red-500/80'
-                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:scale-105 hover:shadow-lg active:scale-100'
+                      ? 'bg-gradient-to-br from-red-400 via-red-500 to-rose-600 text-white shadow-lg shadow-red-500/50 ring-2 ring-red-400/60 dark:ring-red-500/80'
+                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:shadow-lg'
                   }`}
                 >
                   📺 YouTube
@@ -606,10 +619,10 @@ function SearchPageClient() {
                       }
                     }
                   }}
-                  className={`flex-shrink-0 px-4 sm:px-6 py-3 text-sm sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap min-w-[110px] sm:min-w-0 ${
+                  className={`px-2 sm:px-4 py-3 text-xs sm:text-base font-bold rounded-xl transition-all duration-300 whitespace-nowrap ${
                     searchType === 'bilibili'
-                      ? 'bg-gradient-to-br from-pink-400 via-pink-500 to-rose-600 text-white shadow-lg shadow-pink-500/50 scale-105 ring-2 ring-pink-400/60 dark:ring-pink-500/80'
-                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:scale-105 hover:shadow-lg active:scale-100'
+                      ? 'bg-gradient-to-br from-pink-400 via-pink-500 to-rose-600 text-white shadow-lg shadow-pink-500/50 ring-2 ring-pink-400/60 dark:ring-pink-500/80'
+                      : 'bg-gray-200/60 dark:bg-gray-700/80 text-gray-800 dark:text-gray-100 border-2 border-gray-300/50 dark:border-gray-600/50 shadow-md hover:bg-gray-300/80 dark:hover:bg-gray-600/90 hover:shadow-lg'
                   }`}
                 >
                   📺 Bilibili
@@ -632,10 +645,10 @@ function SearchPageClient() {
                 onFocus={handleInputFocus}
                 placeholder={searchType === 'catalog' ? '🎬 搜索电影、电视剧...' : searchType === 'netdisk' ? '💾 搜索网盘资源...' : searchType === 'youtube' ? '📺 搜索YouTube视频...' : '📺 搜索Bilibili视频...'}
                 autoComplete="off"
-                className='w-full h-14 rounded-xl bg-white/90 py-4 pl-12 pr-14 text-sm text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-green-400 focus:bg-white border-2 border-gray-200/80 shadow-lg hover:shadow-xl focus:shadow-2xl focus:border-green-400 transition-all duration-300 dark:bg-gray-800/90 dark:text-gray-300 dark:placeholder-gray-500 dark:focus:bg-gray-800 dark:border-gray-700 dark:focus:border-green-500 backdrop-blur-sm'
+                className='w-full h-14 rounded-xl bg-white/90 py-4 pl-12 pr-28 text-sm text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-green-400 focus:bg-white border-2 border-gray-200/80 shadow-lg hover:shadow-xl focus:shadow-2xl focus:border-green-400 transition-all duration-300 dark:bg-gray-800/90 dark:text-gray-300 dark:placeholder-gray-500 dark:focus:bg-gray-800 dark:border-gray-700 dark:focus:border-green-500 backdrop-blur-sm'
               />
 
-              {/* 清除按钮 - 美化版 */}
+              {/* 清除按钮 - 有内容时显示 */}
               {searchQuery && (
                 <button
                   type='button'
@@ -645,12 +658,22 @@ function SearchPageClient() {
                     setShowSuggestions(true); // 清空后显示搜索历史
                     document.getElementById('searchInput')?.focus();
                   }}
-                  className='absolute right-4 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-full bg-gray-200/80 hover:bg-red-500 text-gray-500 hover:text-white transition-all duration-300 hover:scale-110 hover:rotate-90 dark:bg-gray-700/80 dark:text-gray-400 dark:hover:bg-red-600 shadow-sm hover:shadow-md'
+                  className='absolute right-14 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-full bg-gray-200/80 hover:bg-red-500 text-gray-500 hover:text-white transition-all duration-300 hover:scale-110 hover:rotate-90 dark:bg-gray-700/80 dark:text-gray-400 dark:hover:bg-red-600 shadow-sm hover:shadow-md'
                   aria-label='清除搜索内容'
                 >
                   <X className='h-4 w-4' />
                 </button>
               )}
+
+              {/* 搜索按钮 - 空关键词也可直接搜索（影视资源 Tab 浏览全库） */}
+              <button
+                type='submit'
+                className='absolute right-3 top-1/2 -translate-y-1/2 h-9 px-3 flex items-center gap-1 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-medium transition-colors shadow-sm'
+                aria-label='搜索'
+              >
+                <Search className='h-4 w-4' />
+                搜索
+              </button>
 
               {/* 搜索建议 */}
               <SearchSuggestions
@@ -661,14 +684,14 @@ function SearchPageClient() {
                 onEnterKey={() => {
                   // 当用户按回车键时，使用搜索框的实际内容进行搜索
                   const trimmed = searchQuery.trim().replace(/\s+/g, ' ');
-                  if (!trimmed) return;
+                  if (!trimmed && searchType !== 'catalog') return;
 
                   // 回显搜索框
                   setSearchQuery(trimmed);
                   setShowResults(true);
                   setShowSuggestions(false);
 
-                  router.push(`/browse?q=${encodeURIComponent(trimmed)}`);
+                  router.push(buildBrowseUrl(trimmed));
                 }}
               />
             </div>

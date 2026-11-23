@@ -15,12 +15,6 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import { loadedImageUrls } from '@/lib/imageCache';
-import {
-  getCache,
-  getCacheKey,
-  setCache,
-  SHORTDRAMA_CACHE_EXPIRE,
-} from '@/lib/shortdrama-cache';
 import { ShortDramaItem } from '@/lib/types';
 import { useToggleFavoriteMutation } from '@/hooks/useFavoritesMutations';
 import { useIsFavoritedQuery } from '@/hooks/useFavoritesQuery';
@@ -42,7 +36,7 @@ interface ShortDramaCardProps {
   /** 收藏 id（默认 drama.id；目录卡片传 vod_id 字符串） */
   favoriteId?: string;
   /** 收藏记录附加字段（目录卡片用，覆盖短剧默认值） */
-  favoriteMeta?: { year?: string; source_name?: string };
+  favoriteMeta?: { year?: string; source_name?: string; type?: string };
 }
 
 function ShortDramaCard({
@@ -60,8 +54,10 @@ function ShortDramaCard({
   const queryClient = useQueryClient();
   const toggleFavoriteMutation = useToggleFavoriteMutation();
 
-  const [realEpisodeCount, setRealEpisodeCount] = useState<number>(drama.episode_count);
-  const [showEpisodeCount, setShowEpisodeCount] = useState(drama.episode_count > 1); // 如果初始集数>1就显示
+  // 集数标签：只用 CMS 的 vod_remarks 解析结果，不再请求 /api/shortdrama/parse 探测
+  // （苹果CMS 没有可用的短剧解析接口，探测必然失败并在服务端刷错误日志）
+  const realEpisodeCount = drama.episode_count;
+  const showEpisodeCount = realEpisodeCount > 1;
   const [imageLoaded, setImageLoaded] = useState(() =>
     loadedImageUrls.has(drama.cover)
   ); // 图片加载状态，初始化时检查缓存
@@ -74,11 +70,19 @@ function ShortDramaCard({
   // （isAIRecommendFeatureDisabled 只读 window.RUNTIME_CONFIG；AI 入口仅在交互后渲染，无 hydration 风险）
   const aiEnabled = aiEnabledProp !== undefined ? aiEnabledProp : !isAIRecommendFeatureDisabled();
 
-  // 短剧的source固定为shortdrama
-  const source = favoriteSource ?? 'shortdrama';
+  // 优先使用条目自带的视频源 key，使播放/收藏走真实源（记录才能关联本地目录 ID）
+  const sourceKey = drama.source_key;
+  // 短剧卡片的收藏仍标记为 shortdrama 类型（走真实源后分类才不会丢）；
+  // 目录卡片（成人等）由调用方通过 favoriteMeta 指定
+  const favoriteType = favoriteMeta ? favoriteMeta.type : 'shortdrama';
+  const source = favoriteSource ?? sourceKey ?? 'shortdrama';
   const id = favoriteId ?? drama.id.toString(); // 转换为字符串
-  // 点击/播放跳转：默认短剧播放页；目录卡片传聚合播放页链接
-  const playUrl = link ?? `/play?title=${encodeURIComponent(drama.name)}&shortdrama_id=${drama.id}`;
+  // 点击/播放跳转：有真实源时走聚合播放页；否则短剧播放页；目录卡片可显式传链接
+  const playUrl =
+    link ??
+    (sourceKey
+      ? `/play?source=${sourceKey}&id=${drama.id}&title=${encodeURIComponent(drama.name)}`
+      : `/play?title=${encodeURIComponent(drama.name)}&shortdrama_id=${drama.id}`);
 
   // 🚀 TanStack Query - 获取收藏状态
   const { data: favoritedStatus } = useIsFavoritedQuery(source, id);
@@ -107,86 +111,6 @@ function ShortDramaCard({
     return unsubscribe;
   }, [source, id]);
 
-  // 获取真实集数（优先使用备用API）
-  useEffect(() => {
-    const fetchEpisodeCount = async () => {
-      const cacheKey = getCacheKey('episodes', { id: drama.id });
-
-      // 检查统一缓存
-      const cached = await getCache(cacheKey);
-      if (cached && typeof cached === 'number') {
-        if (cached > 1) {
-          setRealEpisodeCount(cached);
-          setShowEpisodeCount(true);
-        } else {
-          setShowEpisodeCount(false);
-        }
-        return;
-      }
-
-      try {
-        // 🔥 暂时注释掉备用API调用，避免后台日志报错（未配置备用API）
-        // 优先尝试使用备用API（通过剧名获取集数，更快更可靠）
-        // const episodeCountResponse = await fetch(
-        //   `/api/shortdrama/episode-count?name=${encodeURIComponent(drama.name)}`
-        // );
-        //
-        // if (episodeCountResponse.ok) {
-        //   const episodeCountData = await episodeCountResponse.json();
-        //   if (episodeCountData.episodeCount > 1) {
-        //     setRealEpisodeCount(episodeCountData.episodeCount);
-        //     setShowEpisodeCount(true);
-        //     // 使用统一缓存系统缓存结果
-        //     await setCache(cacheKey, episodeCountData.episodeCount, SHORTDRAMA_CACHE_EXPIRE.episodes);
-        //     return; // 成功获取，直接返回
-        //   }
-        // }
-        //
-        // // 备用API失败，fallback到主API解析方式
-        // console.log('备用API获取集数失败，尝试主API...');
-
-        // 直接使用主API解析方式获取集数
-
-        // 先尝试第1集（episode=0）
-        let response = await fetch(`/api/shortdrama/parse?id=${drama.id}&episode=0&name=${encodeURIComponent(drama.name)}`);
-        let result = null;
-
-        if (response.ok) {
-          result = await response.json();
-        }
-
-        // 如果第1集失败，尝试第2集（episode=1）
-        if (!result || !result.totalEpisodes) {
-          response = await fetch(`/api/shortdrama/parse?id=${drama.id}&episode=1&name=${encodeURIComponent(drama.name)}`);
-          if (response.ok) {
-            result = await response.json();
-          }
-        }
-
-        if (result && result.totalEpisodes > 1) {
-          setRealEpisodeCount(result.totalEpisodes);
-          setShowEpisodeCount(true);
-          // 使用统一缓存系统缓存结果
-          await setCache(cacheKey, result.totalEpisodes, SHORTDRAMA_CACHE_EXPIRE.episodes);
-        } else {
-          // 如果解析失败或集数<=1，不显示集数标签，缓存0避免重复请求
-          setShowEpisodeCount(false);
-          await setCache(cacheKey, 0, SHORTDRAMA_CACHE_EXPIRE.episodes / 24); // 1小时后重试
-        }
-      } catch (error) {
-        console.error('获取集数失败:', error);
-        // 网络错误时不显示集数标签
-        setShowEpisodeCount(false);
-        await setCache(cacheKey, 0, SHORTDRAMA_CACHE_EXPIRE.episodes / 24); // 1小时后重试
-      }
-    };
-
-    // 只有当前集数为1（默认值）时才尝试获取真实集数
-    if (drama.episode_count === 1) {
-      fetchEpisodeCount();
-    }
-  }, [drama.id, drama.episode_count, drama.name]);
-
   // 处理收藏切换 - 使用 TanStack Query mutation
   const handleToggleFavorite = useCallback(
     async (e: React.MouseEvent) => {
@@ -206,6 +130,8 @@ function ShortDramaCard({
             total_episodes: realEpisodeCount,
             save_time: Date.now(),
             search_title: drama.name,
+            // 走真实视频源后仍能归到「短剧」分类
+            type: favoriteType,
           },
         },
         {
@@ -487,6 +413,7 @@ function ShortDramaCard({
                     total_episodes: realEpisodeCount,
                     save_time: Date.now(),
                     search_title: drama.name,
+                    type: favoriteType,
                   });
                   setFavoriteOverride(true);
                 }

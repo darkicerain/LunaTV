@@ -797,6 +797,10 @@ async function refreshRecordAndFavorites() {
               console.warn(`跳过无效的播放记录键: ${key}`);
               return null;
             }
+            // 旧短剧伪源没有上游接口，集数以收藏/记录里存的为准，不做刷新
+            if (source === 'shortdrama') {
+              return null;
+            }
 
             // 🔥 优化 3: 仅刷新连载中的剧集（已完结的跳过）
             if (cronConfig.onlyRefreshOngoing) {
@@ -908,6 +912,10 @@ async function refreshRecordAndFavorites() {
             const [source, id] = key.split('+');
             if (!source || !id) {
               console.warn(`跳过无效的收藏键: ${key}`);
+              return null;
+            }
+            // 旧短剧伪源没有上游接口，无法刷新集数（新收藏走真实视频源）
+            if (source === 'shortdrama') {
               return null;
             }
 

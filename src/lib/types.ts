@@ -87,6 +87,12 @@ export interface ShortDramaItem {
   backdrop?: string; // 高清背景图
   vote_average?: number; // 用户评分 (0-10)
   tmdb_id?: number; // TMDB ID
+  /**
+   * 条目来自哪个视频源（苹果CMS 源 key）。
+   * 短剧统一由各源提供（决策 §29/§32），卡片据此走 /api/detail 与真实源收藏，
+   * 播放记录/收藏才能被 ingestRecordBypass 关联到目录 cluster_id。
+   */
+  source_key?: string;
 }
 
 // 短剧解析结果数据结构

@@ -672,3 +672,53 @@ Docker（2999，91,897 档案）：
 建议在 Cloudflare 控制台加 **Cache Rules**（或 Cache Rule → Eligible for cache / Cache Everything）覆盖：`/_next/static/*`、`/api/image-proxy*`、`/api/video-proxy*`、`/logo.png`、`/screenshot*.png`、`/placeholder-cover.jpg`。HTML 与目录 API JSON 保持动态不缓存。现有 `CF_API_TOKEN` 只有 Zone:Read + DNS:Edit，`/settings/*` 全部 403、`/cache/rules` 404，无法用 API 代为确认或修改，需手动在控制台操作。
 
 补充：短剧封面图床（`pic.okzyw.xyz`、`p.lzp261118.com`）本身首字节就慢，属于上游问题；面向国内访客还可以把豆瓣/番剧图片改走 `cmliussss-cdn-tencent` 镜像（见 `docs/deployment/CONFIGURATION.md`）。
+---
+
+## 32. 短剧集数解析报错、播放记录/收藏统一到 catalog profile id；以及浏览页搜索的三处交互缺陷
+
+### 32.1 「解析短剧集数」报错是怎么来的
+
+`ShortDramaCard` 在 `episode_count <= 1` 时会挂一个副作用，逐卡去请求 `/api/shortdrama/parse`（探测集数）。两个问题叠加：
+
+1. `parseShortDramaEpisode()`（`src/lib/shortdrama.client.ts`）请求的是**相对地址** `/api/shortdrama/parse?...`，而这个函数被服务端 route handler（`api/shortdrama/parse/route.ts`、`api/shortdrama/detail/route.ts`）直接调用，服务端没有 base URL → `TypeError: Failed to parse URL from /api/shortdrama/parse?...`；
+2. 短剧列表里 `episode_count <= 1` 的比例很高，于是一页卡片就稳定产生 2 次失败请求 × 若干张卡，日志里就是成片的 `解析短剧集数失败`。
+
+同时 `/api/shortdrama/detail` 是个已死的兼容垫片（`id=167662` → 400），而短剧**本来就在目录里**：`/api/catalog/cluster/pl_db5nj9y54gcp` 的 members 是 `lz+166861`、`cc+149555`、`bf+173311`、`ry+90891`、`ff+100438`，`/api/detail?source=lz&id=166861` 返回 200 且有 18 个真实 m3u8 分集。也就是说短剧走普通 CMS 通路完全正常，不需要专用接口。
+
+### 32.2 决策：短剧卡片就是一个普通源条目
+
+**所有身份以 catalog profile（`cluster_id`）为准**，短剧不再有自己的伪源：
+
+- `ShortDramaItem` 增加 `source_key?`（`src/lib/types.ts`），`mapWireItem(raw, sourceKey?)` 在映射时写入；调用方 `fetchBindingPage()` 传 `binding.key`、`api/shortdrama/search` 传 `s.key`。
+- `ShortDramaCard` 用 `drama.source_key` 决定 `source`/`id`/`playUrl`（`/play?source=…&id=…`），删除逐卡探测副作用与 `shortdrama-cache` 依赖；集数角标只由 `episode_count` 推导（`mapWireItem` 解析 `vod_remarks`），≤1 时不显示。目录侧 `episode_group_cnt` 有 13.4 万成员是 0，不能作为角标来源。
+- 收藏写入带上 `type`（短剧为 `shortdrama`），保证通过真实源收藏的短剧仍能在「短剧」筛选下出现。
+- 因为卡片用的是真实 `source`+`vod_id`，收藏/播放记录/提醒的 POST 里原有的 `ingestRecordBypass()` 会自动把它们写进 `catalog_record_map(<source>+<vodId> → cluster_id)`，新数据天然对齐 profile id，无需迁移。
+- `cron` 的播放记录/收藏刷新对 `source === 'shortdrama'` 直接跳过（没有上游 API），消掉 `无效的API来源` / `跳过无法获取详情的收藏` 日志。
+
+存量核对：生产 `data/lunatv.db` 只有 **1 条**遗留收藏 `shortdrama+162267`，0 条遗留播放记录/提醒；`catalog.db` 中 `source_key='shortdrama'` 的成员 0 条；而默认短剧 API 的 `?ac=detail&ids=162267` 返回空列表 —— 该条目上游已不存在，**不写迁移脚本**，保持原样。
+
+刻意保留（不删）：`/api/shortdrama/parse`、`/api/shortdrama/detail`、`shortdrama.client.ts` 的解析helper、`play/page.tsx` 的 `shortdrama:` 分支 —— 为了旧 URL 仍可打开，前端已不再调用它们。
+
+### 32.3 浏览页：选了分类再搜关键词，分类就没了
+
+后端一直是对的（`/api/catalog/search` 同时接受 `q` 与 `kind`/`type_name`），坏在前端两处：
+
+- `browse/page.tsx` 的搜索提交是 `router.push('/browse?q=…')`，把当前 URL 上的 `kind`/facet 全丢了；
+- `CatalogSearchPanel` 的分类/年份/地区/语言只存在组件本地 state，URL 里根本没有，跳转一次必然清空。
+
+改为：`buildBrowseUrl(q)` 克隆当前 `searchParams` 只替换 `q`（提交、建议项点击、回车、影视资源 Tab 全部走它）；面板 facet 改为 URL 驱动（`useSearchParams` 读、`router.replace` 写），品类切换也基于现有 `searchParams` 重建。
+
+### 32.4 空关键词搜索 + 搜索按钮
+
+允许「空关键词」搜索（仅「影视资源」Tab；聚合/其它 Tab 仍要求非空），并在输入框内加了「搜索」提交按钮（清除按钮移到 `right-14`，输入框 `pr-28`）。这样「点分类 → 直接看该分类全部」这条路径不需要输入任何字。
+
+### 32.5 `/browse` 顶部 Tab 边框不贴合
+
+原来是 `flex` + 每个按钮 `min-w-[110px]`，外层又 `min-w-full`/选中项 `scale-105`，导致边框比文字宽且选中时抖动。改为 `grid grid-cols-4 w-fit min-w-[420px] mx-auto`，四格等宽、去 `scale-105`。实测包裹容器 569×72px、四个按钮各 130px，边框贴着内容。
+
+### 32.6 验证
+
+- `npx tsc --noEmit` 通过；`src/lib/__tests__/shortdrama-categories.test.ts` 6/6 通过。
+- `/api/shortdrama/recommend`、`/list`、`/search` 响应中均含 `source_key`；`/api/detail?source=OK&id=132503` 200 带分集。
+- Playwright（宿主机 :3000）：`/browse?type=catalog&kind=short` 渲染 24 张卡；点 facet「AI漫剧」写入 `?type_name=…` 且切品类不丢；输入「首富」提交得到 `?type=catalog&kind=short&type_name=…&q=首富` 且结果正确过滤；清空输入提交仍执行空条件检索；`/shortdrama` 页卡片显示「6 集 / 18 集」角标，dev 日志中不再有 `/api/shortdrama/parse` 失败；卡片点击跳转 `/play?source=lz&id=166861` 正常出集。
+
