@@ -4,6 +4,21 @@
 const http = require('http');
 const path = require('path');
 
+// 给进程内所有 console 输出加时间戳前缀：容器日志此前没有任何时间信息，排查问题（cron、同步、报错）
+// 时无法对齐事件顺序。start.js 是镜像唯一入口（CMD ["node","start.js"]），server.js 在同一进程内
+// require 启动，所以在这里统一包一层即可覆盖全部应用日志。
+(function patchConsoleTimestamps() {
+  const pad = (n, l = 2) => String(n).padStart(l, '0');
+  const stamp = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+  for (const method of ['log', 'info', 'warn', 'error', 'debug', 'trace']) {
+    const native = console[method].bind(console);
+    console[method] = (...args) => native(`[${stamp()}]`, ...args);
+  }
+})();
+
 // 调用 generate-manifest.js 生成 manifest.json
 function generateManifest() {
   console.log('Generating manifest.json for Docker deployment...');
